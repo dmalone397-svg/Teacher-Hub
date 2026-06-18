@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Sign in · TeacherHub</title>
+<style>
+  :root { --ink:#18202B; --teal:#0E7C7B; --teal-dk:#0A5F5E; --paper:#F7F5F0; --line:#E7E2D8; --muted:#7C7768; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:grid; place-items:center; background:var(--paper);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; color:var(--ink); padding:20px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:14px; box-shadow:0 12px 40px rgba(24,32,43,.10);
+    width:min(380px,100%); padding:30px 28px; }
+  .mark { font-family:"Iowan Old Style",Palatino,Georgia,serif; font-size:28px; font-weight:700; letter-spacing:-.3px; margin:0 0 4px; }
+  .mark em { color:#E2A53B; font-style:normal; }
+  p.sub { color:var(--muted); margin:0 0 22px; font-size:14px; }
+  label { display:block; font-weight:600; font-size:13px; margin:0 0 6px; }
+  input { width:100%; padding:11px 12px; border:1px solid var(--line); border-radius:9px; font-size:15px; outline:none; }
+  input:focus { border-color:var(--teal); box-shadow:0 0 0 3px rgba(14,124,123,.12); }
+  button { width:100%; margin-top:16px; padding:11px; border:none; border-radius:9px; background:var(--teal); color:#fff;
+    font-weight:600; font-size:15px; cursor:pointer; }
+  button:hover { background:var(--teal-dk); }
+  .err { color:#B23A48; font-size:13.5px; margin-top:12px; min-height:18px; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1 class="mark">Teacher<em>Hub</em></h1>
+    <p class="sub">Enter your password to continue.</p>
+    <label for="pw">Password</label>
+    <input id="pw" type="password" autocomplete="current-password" autofocus />
+    <button id="go">Sign in</button>
+    <div class="err" id="err"></div>
+  </div>
+<script>
+  const pw = document.getElementById('pw'), err = document.getElementById('err'), go = document.getElementById('go');
+  async function submit() {
+    err.textContent = '';
+    go.disabled = true; go.textContent = 'Signing in…';
+    try {
+      const res = await fetch('/api/login', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ password: pw.value }) });
+      if (res.ok) { location.href = '/'; return; }
+      const d = await res.json().catch(() => ({}));
+      err.textContent = d.error || 'Sign in failed.';
+    } catch { err.textContent = 'Network error.'; }
+    go.disabled = false; go.textContent = 'Sign in';
+  }
+  go.addEventListener('click', submit);
+  pw.addEventListener('keydown', e => { if (e.key === 'Enter') submit(); });
+</script>
+</body>
+</html>

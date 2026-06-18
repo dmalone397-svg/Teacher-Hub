@@ -1,0 +1,16 @@
+{
+  "name": "teacherhub",
+  "version": "1.0.0",
+  "description": "TeacherHub - a personal lesson planning and teaching management platform",
+  "type": "module",
+  "engines": { "node": ">=22.5.0" },
+  "scripts": {
+    "start": "node --no-warnings server.js",
+    "dev": "node --no-warnings --watch server.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "googleapis": "^144.0.0"
+  }
+}

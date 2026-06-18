@@ -1,0 +1,27 @@
+# Render Blueprint for TeacherHub.
+# Deploy: push this repo to GitHub, then in Render: New → Blueprint → pick the repo.
+services:
+  - type: web
+    name: teacherhub
+    runtime: node
+    plan: starter            # a paid plan is required for the persistent disk below
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: APP_PASSWORD     # set this in the Render dashboard — your login password
+        sync: false
+      - key: SESSION_SECRET   # Render generates a long random value
+        generateValue: true
+      - key: DATA_DIR
+        value: /var/data
+      # Optional Google Classroom sync — set these only if you use it:
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI
+        sync: false           # e.g. https://teacherhub.onrender.com/api/google/callback
+    disk:
+      name: teacherhub-data
+      mountPath: /var/data    # the SQLite file lives here so it survives restarts/deploys
+      sizeGB: 1
