@@ -3,14 +3,58 @@
   "version": "1.0.0",
   "description": "TeacherHub - a personal lesson planning and teaching management platform",
   "type": "module",
+  "main": "electron/main.js",
   "engines": { "node": ">=22.5.0" },
   "scripts": {
     "start": "node --no-warnings server.js",
-    "dev": "node --no-warnings --watch server.js"
+    "dev": "node --no-warnings --watch server.js",
+    "electron": "electron .",
+    "electron-dev": "npm run dev & electron . --dev",
+    "build": "electron-builder -w"
   },
   "dependencies": {
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "googleapis": "^144.0.0"
+  },
+  "devDependencies": {
+    "electron": "^31.0.0",
+    "electron-builder": "^24.9.1"
+  },
+  "build": {
+    "appId": "org.teacherhub.app",
+    "productName": "TeacherHub",
+    "files": [
+      "electron/**/*",
+      "public/**/*",
+      "routes/**/*",
+      "db.js",
+      "server.js",
+      ".env.example",
+      "README.md",
+      "package.json"
+    ],
+    "directories": {
+      "buildResources": "assets"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "certificateFile": null,
+      "certificatePassword": null
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "TeacherHub"
+    }
   }
 }
