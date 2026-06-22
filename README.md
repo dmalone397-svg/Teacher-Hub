@@ -26,6 +26,19 @@ example schedule + a couple of courses so the screens aren't empty.
 
 Auto-reload while editing: `npm run dev`. Different port: `PORT=4000 npm start`.
 
+### Or: Desktop app (Windows)
+
+For Windows 11, you can run TeacherHub as a proper desktop application:
+
+```bash
+npm install                    # Install dependencies (including Electron)
+npm run electron-dev          # Test the desktop app with dev tools
+npm run build                 # Create the installer (builds TeacherHub-1.0.0.exe)
+```
+
+The installer creates a Start Menu + Desktop shortcut. Double-click to launch silently — 
+no terminal window. See `ELECTRON.md` for details.
+
 ---
 
 ## The Schedule grid
