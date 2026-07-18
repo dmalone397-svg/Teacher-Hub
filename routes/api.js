@@ -545,4 +545,76 @@ r.get('/dashboard', (req, res) => {
   res.json({ today, dayKey, weekday, columns, classes, lessons, tasks, upcoming, courses, current, next });
 });
 
+// ---- AI Lesson Generator ---------------------------------------------------
+r.post('/generate-lesson', async (req, res) => {
+  const { topic, grade, course, time, objectives } = req.body;
+
+  if (!topic || !grade || !course || !time) {
+    return res.status(400).json({ error: 'Missing required fields: topic, grade, course, time' });
+  }
+
+  try {
+    const Anthropic = (await import('@anthropic-ai/sdk')).default;
+    const client = new Anthropic({
+      apiKey: process.env.ANTHROPIC_API_KEY,
+    });
+
+    const prompt = `Generate a complete differentiated lesson plan.
+
+Topic: ${topic}
+Grade: ${grade}
+Course: ${course}
+Time: ${time}
+${objectives ? `Objectives: ${objectives}` : ''}
+
+Return ONLY valid JSON (no markdown, no code blocks) with this exact structure, and NOTHING else:
+{
+  "title": "...",
+  "objectives": "...",
+  "essential_question": "...",
+  "standards": "...",
+  "materials": "...",
+  "bell_ringer": "...",
+  "instruction": "...",
+  "guided_practice": "...",
+  "independent_work": "...",
+  "assessment": "...",
+  "homework": "...",
+  "reflection": "...",
+  "differentiation": {
+    "below_grade_level": "...",
+    "on_grade_level": "...",
+    "above_grade_level": "..."
+  }
+}`;
+
+    const response = await client.messages.create({
+      model: 'claude-opus-4-1',
+      max_tokens: 2000,
+      messages: [
+        {
+          role: 'user',
+          content: prompt,
+        },
+      ],
+    });
+
+    const text = response.content[0].type === 'text' ? response.content[0].text : '';
+    const lesson = JSON.parse(text);
+
+    res.json(lesson);
+  } catch (error) {
+    console.error('Lesson generation error:', error);
+    res.status(500).json({ error: 'Failed to generate lesson: ' + error.message });
+  }
+});
+
+
+
+
+
+
+
+
+
 export default r;
