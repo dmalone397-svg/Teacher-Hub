@@ -15,6 +15,7 @@
     "build": "electron-builder -w"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^0.24.0",
     "express": "^4.22.2",
     "googleapis": "^144.0.0"
   },
