@@ -1,6 +1,6 @@
-// views/schedule.js — editable period × day schedule grid.
+// views/schedule.js — editable period × day schedule grid with per-week overrides.
 import { api } from '../api.js';
-import { h, modal, toast, fmtTime } from '../util.js';
+import { h, modal, toast, fmtTime, undoToast, mondayOf, todayISO, fmtDate } from '../util.js';
 
 const FILLS = [
   ['None', ''], ['Green', '#CDEBD3'], ['Blue', '#CFE0F3'], ['Cyan', '#7DE0E6'],
@@ -9,43 +9,62 @@ const FILLS = [
 ];
 const WEEK_ORDER = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 
-export default async function mount(root, { setTopbar }) {
+export default async function mount(root, { setTopbar, params }) {
   let data, courses = [];
+  // week === null → editing the base template; else editing that week's overrides.
+  let week = params.week ? mondayOf(params.week) : null;
 
   async function load() {
-    [data, courses] = await Promise.all([api.get('/schedule'), api.get('/courses')]);
+    const url = '/schedule' + (week ? '?week=' + week : '');
+    [data, courses] = await Promise.all([api.get(url), api.get('/courses')]);
     render();
   }
 
-  function mondayOf(iso) {
+  function mondayDate(iso) {
     const d = new Date(iso + 'T00:00:00');
     const day = d.getDay();
     d.setDate(d.getDate() + (day === 0 ? -6 : 1 - day));
     return d;
   }
   function colDate(key) {
-    if (!data.week_of) return '';
+    // In week mode, columns show that week's dates; in base mode, only if week_of set.
+    const anchor = week || data.week_of;
+    if (!anchor) return '';
     const idx = WEEK_ORDER.indexOf(key);
     if (idx < 0) return '';
-    const d = mondayOf(data.week_of); d.setDate(d.getDate() + idx);
+    const d = mondayDate(anchor); d.setDate(d.getDate() + idx);
     return `${d.getMonth() + 1}/${d.getDate()}`;
   }
 
   function render() {
     const { columns, periods, cells } = data;
-    setTopbar('Schedule', 'Your weekly grid — click any cell to edit, or a period to change its time',
+    const modeLabel = week ? `Week of ${fmtDate(week, { month: 'long', day: 'numeric' })}` : 'Base template';
+    setTopbar('Schedule',
+      week ? 'Editing one week — changes here only affect this week' : 'Your weekly template — click any cell to edit',
       h('button.btn.primary', { onclick: addPeriod }, '+ Add period'));
     root.innerHTML = '';
 
-    // Toolbar
-    const weekInput = h('input.input', { type: 'date', value: data.week_of || '', style: 'width:auto',
-      onchange: async () => { await api.put('/schedule/columns', { columns, week_of: weekInput.value }); data.week_of = weekInput.value; render(); } });
-    root.appendChild(h('div.toolbar', {}, [
-      h('button.btn.sm', { onclick: editDays }, 'Edit days'),
-      h('span.muted', { style: 'font-size:13px;margin-left:6px' }, 'Week of:'), weekInput,
+    // Mode toolbar: base vs a specific week.
+    const weekPicker = h('input.input', { type: 'date', value: week || '', style: 'width:auto',
+      onchange: () => { week = weekPicker.value ? mondayOf(weekPicker.value) : null; syncHash(); load(); } });
+    const toolbar = h('div.toolbar', {}, [
+      h('div.mode-switch', {}, [
+        h('button', { class: 'btn sm' + (week ? '' : ' primary'), onclick: () => { week = null; syncHash(); load(); } }, 'Base template'),
+        h('button', { class: 'btn sm' + (week ? ' primary' : ''), onclick: () => { if (!week) { week = mondayOf(todayISO()); syncHash(); load(); } } }, 'Specific week'),
+      ]),
+      week ? h('span.muted', { style: 'font-size:13px;margin-left:6px' }, 'Week of:') : null,
+      week ? weekPicker : null,
+      week ? h('button.btn.sm', { onclick: resetWeek }, 'Reset week to template') : h('button.btn.sm', { onclick: editDays }, 'Edit days'),
       h('span.spacer', {}),
-      h('span.muted', { style: 'font-size:12.5px' }, 'Click a cell to add or edit · click a period name to set times'),
-    ]));
+      h('span.tag-mode', {}, modeLabel),
+    ]);
+    root.appendChild(toolbar);
+
+    if (week && data.override_weeks?.length) {
+      const others = data.override_weeks.filter(w => w.week !== week);
+      if (others.length) root.appendChild(h('div.muted', { style: 'font-size:12.5px;margin:-4px 0 10px' },
+        'Weeks with custom changes: ' + data.override_weeks.map(w => fmtDate(w.week, { month: 'short', day: 'numeric' })).join(', ')));
+    }
 
     const cellMap = {};
     for (const c of cells) cellMap[c.period_id + ':' + c.day] = c;
@@ -66,7 +85,6 @@ export default async function mount(root, { setTopbar }) {
 
     periods.forEach((p, ri) => {
       const tr = h('tr', {});
-      // period label cell
       tr.appendChild(h('td', { class: 'plabel' + (p.row_type === 'break' ? ' break' : ''),
         style: p.color ? `background:${p.color}` : '', onclick: () => editPeriod(p, ri) }, [
         h('div.pl-name', {}, p.label),
@@ -82,12 +100,14 @@ export default async function mount(root, { setTopbar }) {
 
         const bg = cell?.color || (p.color || '');
         const td = h('td', {
-          class: 'scell' + (cell && (cell.title || cell.note) ? '' : ' empty'),
+          class: 'scell' + (cell && (cell.title || cell.note) ? '' : ' empty') + (cell?.override ? ' overridden' : ''),
           colSpan: cs > 1 ? cs : null, rowSpan: rs > 1 ? rs : null,
           style: bg ? `background:${bg}` : '',
           onclick: () => editCell(p, col, cell, ci, ri),
         }, cell && (cell.title || cell.note)
-          ? [cell.title ? h('div.sc-title', {}, cell.title) : null, cell.note ? h('div.sc-note', {}, cell.note) : null]
+          ? [cell.title ? h('div.sc-title', {}, cell.title) : null,
+             cell.note ? h('div.sc-note', {}, cell.note) : null,
+             cell.override ? h('span.sc-badge', { title: 'Changed for this week' }, '★') : null]
           : [h('span.sc-add', {}, '+')]);
         tr.appendChild(td);
       });
@@ -95,6 +115,19 @@ export default async function mount(root, { setTopbar }) {
     });
     table.appendChild(tbody);
     root.appendChild(h('div.sched-wrap', {}, [table]));
+  }
+
+  function syncHash() {
+    const base = '#/schedule';
+    location.hash = week ? `${base}?week=${week}` : base;
+  }
+
+  async function resetWeek() {
+    if (!week) return;
+    if (!confirm(`Discard all custom changes for the week of ${fmtDate(week, { month: 'long', day: 'numeric' })}?`)) return;
+    const res = await api.post('/schedule/reset-week', { week });
+    toast(res.removed ? `Reset ${res.removed} change(s)` : 'No changes to reset');
+    load();
   }
 
   // ---- Cell editor ---------------------------------------------------------
@@ -109,6 +142,7 @@ export default async function mount(root, { setTopbar }) {
     const rowSpan = numSelect(1, rowCount - ri, cell?.row_span || 1);
 
     const body = h('div', {}, [
+      week ? h('div.banner.ok', { style: 'margin-top:0' }, `Editing week of ${fmtDate(week, { month: 'long', day: 'numeric' })} only.`) : null,
       h('div.field', {}, [h('label', {}, `${period.label} · ${col.label}`), title]),
       h('div.field', {}, [h('label', {}, 'Note'), note]),
       h('div.field', {}, [h('label', {}, 'Color'), swatches]),
@@ -119,11 +153,14 @@ export default async function mount(root, { setTopbar }) {
       ]),
     ]);
     const foot = h('div.modal-foot', {}, [
-      cell ? h('button.btn.danger', { style: 'margin-right:auto', onclick: async () => { await api.put('/cells', { period_id: period.id, day: col.key }); ov.remove(); load(); } }, 'Clear') : null,
+      (cell && week && cell.override) ? h('button.btn.sm', { style: 'margin-right:auto', onclick: async () => {
+          await api.put('/cells', { period_id: period.id, day: col.key, week, reset_to_base: true }); ov.remove(); load();
+        } }, 'Revert to template') :
+      cell ? h('button.btn.danger', { style: 'margin-right:auto', onclick: async () => { await api.put('/cells', { period_id: period.id, day: col.key, week: week || undefined }); ov.remove(); load(); } }, 'Clear') : null,
       h('button.btn', { onclick: () => ov.remove() }, 'Cancel'),
       h('button.btn.primary', { onclick: async () => {
         await api.put('/cells', {
-          period_id: period.id, day: col.key,
+          period_id: period.id, day: col.key, week: week || undefined,
           title: title.value.trim(), note: note.value.trim(), color: swatches.dataset.value || null,
           course_id: Number(courseSel.value) || null,
           col_span: Number(colSpan.value) || 1, row_span: Number(rowSpan.value) || 1,
@@ -145,6 +182,7 @@ export default async function mount(root, { setTopbar }) {
     ]);
     const swatches = swatchRow(p.color || '');
     const body = h('div', {}, [
+      week ? h('div.banner.warn', { style: 'margin-top:0' }, 'Periods are shared across all weeks. Edits here change the base template.') : null,
       h('div.field', {}, [h('label', {}, 'Period name'), label]),
       h('div.row', {}, [
         h('div.field', { style: 'flex:1' }, [h('label', {}, 'Start'), start]),
@@ -154,7 +192,11 @@ export default async function mount(root, { setTopbar }) {
       h('div.field', {}, [h('label', {}, 'Row color'), swatches]),
     ]);
     const foot = h('div.modal-foot', {}, [
-      h('button.btn.danger', { style: 'margin-right:auto', onclick: async () => { if (confirm(`Delete "${p.label}" and its cells?`)) { await api.del('/periods/' + p.id); ov.remove(); load(); } } }, 'Delete'),
+      h('button.btn.danger', { style: 'margin-right:auto', onclick: async () => {
+        if (!confirm(`Delete "${p.label}" and its cells?`)) return;
+        const res = await api.del('/periods/' + p.id); ov.remove(); load();
+        undoToast(`Deleted "${p.label}"`, res.undo_id, load);
+      } }, 'Delete'),
       h('button.btn.sm', { onclick: () => move(ri, -1, ov) }, '↑ Up'),
       h('button.btn.sm', { onclick: () => move(ri, 1, ov) }, '↓ Down'),
       h('button.btn.primary', { onclick: async () => {
@@ -204,7 +246,6 @@ export default async function mount(root, { setTopbar }) {
     const foot = h('div.modal-foot', {}, [
       h('button.btn', { onclick: () => ov.remove() }, 'Cancel'),
       h('button.btn.primary', { onclick: async () => {
-        // assign stable weekday keys when the label matches a weekday, else keep/derive
         const wk = { monday: 'mon', tuesday: 'tue', wednesday: 'wed', thursday: 'thu', friday: 'fri', saturday: 'sat', sunday: 'sun' };
         cols = cols.map(c => ({ key: wk[(c.label || '').trim().toLowerCase()] || c.key || ('d' + Math.random().toString(36).slice(2, 7)), label: c.label || 'Day' }));
         await api.put('/schedule/columns', { columns: cols, week_of: data.week_of || '' });

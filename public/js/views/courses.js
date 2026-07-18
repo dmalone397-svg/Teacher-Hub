@@ -1,6 +1,20 @@
 // views/courses.js — manage courses and units.
 import { api } from '../api.js';
-import { h, COLORS, toast, modal } from '../util.js';
+import { h, COLORS, toast, modal, undoToast } from '../util.js';
+
+// Tiny single-field text prompt as a modal (replaces window.prompt).
+function textModal(titleText, label, initial = '', actionLabel = 'Save') {
+  return new Promise((resolve) => {
+    const input = h('input.input', { value: initial, placeholder: label });
+    const done = (v) => { ov.remove(); resolve(v); };
+    const ov = modal(titleText, h('div.field', {}, [h('label', {}, label), input]),
+      h('div.modal-foot', {}, [
+        h('button.btn', { onclick: () => done(null) }, 'Cancel'),
+        h('button.btn.primary', { onclick: () => done(input.value.trim() || null) }, actionLabel),
+      ]));
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') done(input.value.trim() || null); });
+  });
+}
 
 export default async function mount(root, { setTopbar }) {
   let courses = await api.get('/courses');
@@ -75,19 +89,21 @@ export default async function mount(root, { setTopbar }) {
   }
   async function delCourse(c) {
     if (!confirm(`Delete "${c.name}" and its units? Lessons are kept but unlinked.`)) return;
-    await api.del('/courses/' + c.id); courses = await api.get('/courses'); render(); toast('Deleted');
+    const res = await api.del('/courses/' + c.id); courses = await api.get('/courses'); render();
+    undoToast(`Deleted "${c.name}"`, res.undo_id, async () => { courses = await api.get('/courses'); render(); });
   }
   async function addUnit(c) {
-    const name = prompt('Unit name', ''); if (!name) return;
+    const name = await textModal('New unit', 'Unit name', '', 'Add'); if (!name) return;
     await api.post('/units', { course_id: c.id, name }); courses = await api.get('/courses'); render();
   }
   async function renameUnit(u) {
-    const name = prompt('Rename unit', u.name); if (!name) return;
+    const name = await textModal('Rename unit', 'Unit name', u.name); if (!name) return;
     await api.put('/units/' + u.id, { name }); courses = await api.get('/courses'); render();
   }
   async function delUnit(c, u) {
     if (!confirm(`Delete unit "${u.name}"?`)) return;
-    await api.del('/units/' + u.id); courses = await api.get('/courses'); render();
+    const res = await api.del('/units/' + u.id); courses = await api.get('/courses'); render();
+    if (res.undo_id) undoToast(`Deleted unit "${u.name}"`, res.undo_id, async () => { courses = await api.get('/courses'); render(); });
   }
 
   render();

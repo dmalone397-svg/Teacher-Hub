@@ -9,9 +9,12 @@ const navEl = document.getElementById('nav');
 const routes = {
   '':         () => import('./views/dashboard.js'),
   'lessons':  () => import('./views/lessons.js'),
+  'week':     () => import('./views/week.js'),
   'courses':  () => import('./views/courses.js'),
   'calendar': () => import('./views/calendar.js'),
   'schedule': () => import('./views/schedule.js'),
+  'review':   () => import('./views/review.js'),
+  'print':    () => import('./views/print.js'),
   'settings': () => import('./views/settings.js'),
 };
 

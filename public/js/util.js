@@ -82,3 +82,58 @@ export function toast(msg, kind = '') {
 export const COLORS = ['#0E7C7B', '#B5572C', '#3A4C8A', '#5B3F8A', '#9A2C38', '#2E7D32', '#9A6512'];
 export const EVENT_TYPES = ['lesson', 'meeting', 'test', 'assignment', 'parent_contact', 'reminder'];
 export const labelType = (t) => ({ parent_contact: 'Parent contact' }[t] || (t[0].toUpperCase() + t.slice(1)));
+
+// Debounce: returns a wrapped fn that fires ms after the last call.
+export function debounce(fn, ms = 800) {
+  let t;
+  const wrapped = (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
+  wrapped.flush = (...args) => { clearTimeout(t); fn(...args); };
+  wrapped.cancel = () => clearTimeout(t);
+  return wrapped;
+}
+
+// Toast with an Undo button. Calls POST /api/undo/:id, then onUndone().
+export function undoToast(msg, undoId, onUndone) {
+  document.getElementById('undo-toast')?.remove();
+  const t = h('div', { id: 'undo-toast' }, [
+    h('span', {}, msg),
+    h('button', { onclick: async () => {
+      try {
+        const res = await fetch('/api/undo/' + undoId, { method: 'POST' });
+        if (!res.ok) throw new Error((await res.json()).error || 'Undo failed');
+        t.remove();
+        onUndone && onUndone();
+      } catch (e) { toast(e.message, 'error'); }
+    } }, 'Undo'),
+  ]);
+  document.body.appendChild(t);
+  setTimeout(() => { t.style.opacity = '0'; setTimeout(() => t.remove(), 300); }, 8000);
+}
+
+// Small modal asking for a date; resolves with the ISO string or null.
+export function dateModal(titleText, initial, actionLabel = 'OK') {
+  return new Promise((resolve) => {
+    const input = h('input.input', { type: 'date', value: initial || todayISO() });
+    const done = (v) => { ov.remove(); resolve(v); };
+    const ov = modal(titleText, h('div.field', {}, [h('label', {}, 'Date'), input]),
+      h('div.modal-foot', {}, [
+        h('button.btn', { onclick: () => done(null) }, 'Cancel'),
+        h('button.btn.primary', { onclick: () => done(input.value || null) }, actionLabel),
+      ]));
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') done(input.value || null); });
+  });
+}
+
+// Monday of the week containing an ISO date (local).
+export function mondayOf(iso) {
+  const d = new Date(iso + 'T00:00:00');
+  const day = d.getDay();
+  d.setDate(d.getDate() + (day === 0 ? -6 : 1 - day));
+  return d.toLocaleDateString('en-CA');
+}
+
+// Parse the lessons.links JSON column defensively.
+export function parseLinks(raw) {
+  try { const v = JSON.parse(raw || '[]'); return Array.isArray(v) ? v : []; }
+  catch { return []; }
+}

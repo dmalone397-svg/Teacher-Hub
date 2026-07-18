@@ -30,7 +30,7 @@ Open Command Prompt and type:
 node --version
 ```
 
-Should show something like `v22.12.0`. If not, download Node.js from https://nodejs.org
+Should show something like `v22.13.0`. If not, download Node.js from https://nodejs.org
 
 ---
 

@@ -11,8 +11,8 @@ grid), and Settings, plus optional **Google Classroom sync**.
 
 ## Requirements
 
-- **Node.js 22.5 or newer** (uses Node's built-in SQLite — nothing to compile).
-  Check with `node --version`. A `.node-version` file pins 22.12.0 for hosts that read it.
+- **Node.js 22.13 or newer** (uses Node's built-in SQLite — nothing to compile).
+  Check with `node --version`. A `.node-version` file pins 22.13.0 for hosts that read it.
 
 ## Run it locally
 

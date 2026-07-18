@@ -1,6 +1,9 @@
 // routes/api.js — core REST API for TeacherHub.
 import { Router } from 'express';
-import { all, get, run, getSetting, setSetting, DEFAULT_COLUMNS } from '../db.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { db, all, get, run, getSetting, setSetting, DEFAULT_COLUMNS, ftsAvailable, stashUndo, popUndo } from '../db.js';
 
 const r = Router();
 
@@ -19,6 +22,67 @@ function buildUpdate(table, id, body, columns) {
   run(`UPDATE ${table} SET ${sets.join(', ')} WHERE id = ?`, vals);
   return get(`SELECT * FROM ${table} WHERE id = ?`, [id]);
 }
+
+// Normalize any ISO date to the Monday of its week (used by weekly overrides).
+function mondayOf(iso) {
+  const d = new Date(iso + 'T00:00:00');
+  if (isNaN(d)) return null;
+  const day = d.getDay();
+  d.setDate(d.getDate() + (day === 0 ? -6 : 1 - day));
+  return d.toISOString().slice(0, 10);
+}
+
+// ---- Undo -------------------------------------------------------------------
+// Deletes stash the removed rows; POSTing the undo id puts everything back,
+// including foreign keys that ON DELETE SET NULL wiped on dependent rows.
+r.post('/undo/:id', (req, res) => {
+  const payload = popUndo(Number(req.params.id));
+  if (!payload) return res.status(404).json({ error: 'Nothing to undo (expired?)' });
+  db.exec('BEGIN');
+  try {
+    for (const group of (payload.rows || [])) {
+      for (const row of group.rows) {
+        const cols = Object.keys(row);
+        run(`INSERT OR IGNORE INTO ${group.table} (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`,
+          cols.map(c => row[c]));
+      }
+    }
+    for (const rl of (payload.relinks || [])) {
+      const sets = Object.keys(rl.cols).map(c => `${c} = ?`).join(', ');
+      run(`UPDATE ${rl.table} SET ${sets} WHERE id = ?`, [...Object.values(rl.cols), rl.id]);
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    return res.status(500).json({ error: 'Undo failed: ' + e.message });
+  }
+  res.json({ ok: true, label: payload.label });
+});
+
+// ---- Backup & export ---------------------------------------------------------
+// Streams a consistent snapshot of the database (WAL-safe via VACUUM INTO).
+r.get('/backup', (req, res) => {
+  const stamp = new Date().toISOString().slice(0, 10);
+  const tmp = path.join(os.tmpdir(), `teacherhub-backup-${Date.now()}.db`);
+  try {
+    db.exec(`VACUUM INTO '${tmp.replace(/'/g, "''")}'`);
+    res.download(tmp, `teacherhub-backup-${stamp}.db`, () => fs.unlink(tmp, () => {}));
+  } catch (e) {
+    fs.unlink(tmp, () => {});
+    res.status(500).json({ error: 'Backup failed: ' + e.message });
+  }
+});
+
+// Everything as one JSON file — handy for eyeballing or migrating.
+r.get('/export.json', (req, res) => {
+  const tables = ['settings', 'courses', 'units', 'classes', 'periods', 'cells',
+    'cell_overrides', 'lessons', 'events', 'tasks', 'students'];
+  const out = { exported_at: new Date().toISOString(), version: 2 };
+  for (const t of tables) out[t] = all(`SELECT * FROM ${t}`);
+  const stamp = new Date().toISOString().slice(0, 10);
+  res.setHeader('Content-Disposition', `attachment; filename="teacherhub-export-${stamp}.json"`);
+  res.json(out);
+});
 
 // ---- Courses ---------------------------------------------------------------
 r.get('/courses', (req, res) => {
@@ -42,8 +106,36 @@ r.put('/courses/:id', (req, res) => {
   res.json(buildUpdate('courses', req.params.id, req.body, ['name', 'color', 'position']));
 });
 r.delete('/courses/:id', (req, res) => {
-  run('DELETE FROM courses WHERE id = ?', [req.params.id]);
-  res.json({ ok: true });
+  const id = req.params.id;
+  const course = get('SELECT * FROM courses WHERE id = ?', [id]);
+  if (!course) return res.status(404).json({ error: 'Course not found' });
+  // Capture everything the cascade / SET NULL will touch, so undo restores links too.
+  const units = all('SELECT * FROM units WHERE course_id = ?', [id]);
+  const students = all('SELECT * FROM students WHERE course_id = ?', [id]);
+  const unitIds = units.map(u => u.id);
+  const relinks = [];
+  for (const l of all(`SELECT id, course_id, unit_id FROM lessons WHERE course_id = ?${unitIds.length ? ` OR unit_id IN (${unitIds.map(() => '?').join(',')})` : ''}`,
+    [id, ...unitIds]))
+    relinks.push({ table: 'lessons', id: l.id, cols: { course_id: l.course_id, unit_id: l.unit_id } });
+  for (const e of all('SELECT id, course_id FROM events WHERE course_id = ?', [id]))
+    relinks.push({ table: 'events', id: e.id, cols: { course_id: e.course_id } });
+  for (const c of all('SELECT id, course_id FROM cells WHERE course_id = ?', [id]))
+    relinks.push({ table: 'cells', id: c.id, cols: { course_id: c.course_id } });
+  for (const c of all('SELECT id, course_id FROM cell_overrides WHERE course_id = ?', [id]))
+    relinks.push({ table: 'cell_overrides', id: c.id, cols: { course_id: c.course_id } });
+  for (const c of all('SELECT id, course_id FROM classes WHERE course_id = ?', [id]))
+    relinks.push({ table: 'classes', id: c.id, cols: { course_id: c.course_id } });
+  const undo_id = stashUndo(`course "${course.name}"`, {
+    label: `course "${course.name}"`,
+    rows: [
+      { table: 'courses', rows: [course] },
+      { table: 'units', rows: units },
+      { table: 'students', rows: students },
+    ],
+    relinks,
+  });
+  run('DELETE FROM courses WHERE id = ?', [id]);
+  res.json({ ok: true, undo_id });
 });
 
 // ---- Units -----------------------------------------------------------------
@@ -57,8 +149,17 @@ r.put('/units/:id', (req, res) => {
   res.json(buildUpdate('units', req.params.id, req.body, ['name', 'position']));
 });
 r.delete('/units/:id', (req, res) => {
+  const unit = get('SELECT * FROM units WHERE id = ?', [req.params.id]);
+  if (!unit) return res.status(404).json({ error: 'Unit not found' });
+  const relinks = all('SELECT id, unit_id FROM lessons WHERE unit_id = ?', [unit.id])
+    .map(l => ({ table: 'lessons', id: l.id, cols: { unit_id: l.unit_id } }));
+  const undo_id = stashUndo(`unit "${unit.name}"`, {
+    label: `unit "${unit.name}"`,
+    rows: [{ table: 'units', rows: [unit] }],
+    relinks,
+  });
   run('DELETE FROM units WHERE id = ?', [req.params.id]);
-  res.json({ ok: true });
+  res.json({ ok: true, undo_id });
 });
 
 // ---- Classes (schedule blocks) --------------------------------------------
@@ -89,12 +190,30 @@ function getColumns() {
   catch { return DEFAULT_COLUMNS; }
 }
 
+// Merge the base grid with one week's overrides. cleared=1 removes the cell.
+function cellsForWeek(week) {
+  const base = all('SELECT * FROM cells');
+  if (!week) return base;
+  const overrides = all('SELECT * FROM cell_overrides WHERE week = ?', [week]);
+  if (!overrides.length) return base;
+  const map = new Map(base.map(c => [c.period_id + ':' + c.day, c]));
+  for (const o of overrides) {
+    const key = o.period_id + ':' + o.day;
+    if (o.cleared) map.delete(key);
+    else map.set(key, { ...o, override: 1 });
+  }
+  return [...map.values()];
+}
+
 r.get('/schedule', (req, res) => {
+  const week = req.query.week ? mondayOf(req.query.week) : null;
   res.json({
     columns: getColumns(),
     week_of: getSetting('schedule_week_of', null),
+    week,
     periods: all('SELECT * FROM periods ORDER BY position, id'),
-    cells: all('SELECT * FROM cells'),
+    cells: cellsForWeek(week),
+    override_weeks: all('SELECT week, COUNT(*) n FROM cell_overrides GROUP BY week ORDER BY week'),
   });
 });
 
@@ -105,7 +224,16 @@ r.put('/schedule/columns', (req, res) => {
   res.json({ ok: true, columns: cols });
 });
 
-// Periods
+// Wipe all overrides for one week — the grid falls back to the base template.
+r.post('/schedule/reset-week', (req, res) => {
+  const week = mondayOf(req.body.week || '');
+  if (!week) return res.status(400).json({ error: 'week is required (any date in the week)' });
+  const n = run('DELETE FROM cell_overrides WHERE week = ?', [week]).changes;
+  res.json({ ok: true, removed: n });
+});
+
+// Periods — NOTE: /periods/reorder must be registered before /periods/:id,
+// otherwise Express matches "reorder" as an :id (this was a live bug).
 r.post('/periods', (req, res) => {
   const b = req.body;
   const pos = (get('SELECT MAX(position) m FROM periods').m ?? -1) + 1;
@@ -115,24 +243,63 @@ r.post('/periods', (req, res) => {
      b.row_type || 'period', b.color || null, pos]).lastInsertRowid;
   res.json(get('SELECT * FROM periods WHERE id = ?', [id]));
 });
-r.put('/periods/:id', (req, res) => {
-  res.json(buildUpdate('periods', req.params.id, req.body, ['label', 'start_time', 'end_time', 'row_type', 'color', 'position']));
-});
 r.put('/periods/reorder', (req, res) => {
   const order = req.body.order || [];
   order.forEach((id, i) => run('UPDATE periods SET position = ? WHERE id = ?', [i, id]));
   res.json({ ok: true });
 });
+r.put('/periods/:id', (req, res) => {
+  res.json(buildUpdate('periods', req.params.id, req.body, ['label', 'start_time', 'end_time', 'row_type', 'color', 'position']));
+});
 r.delete('/periods/:id', (req, res) => {
+  const p = get('SELECT * FROM periods WHERE id = ?', [req.params.id]);
+  if (!p) return res.status(404).json({ error: 'Period not found' });
+  const cells = all('SELECT * FROM cells WHERE period_id = ?', [p.id]);
+  const overrides = all('SELECT * FROM cell_overrides WHERE period_id = ?', [p.id]);
+  const undo_id = stashUndo(`period "${p.label}"`, {
+    label: `period "${p.label}"`,
+    rows: [
+      { table: 'periods', rows: [p] },
+      { table: 'cells', rows: cells },
+      { table: 'cell_overrides', rows: overrides },
+    ],
+  });
   run('DELETE FROM periods WHERE id = ?', [req.params.id]);
-  res.json({ ok: true });
+  res.json({ ok: true, undo_id });
 });
 
 // Cells — upsert by (period_id, day); empty content clears the cell.
+// Pass "week" (any ISO date in that week) to edit that week only; pass
+// "reset_to_base": true with a week to drop the override for that cell.
 r.put('/cells', (req, res) => {
   const b = req.body;
   if (!b.period_id || !b.day) return res.status(400).json({ error: 'period_id and day are required' });
+  const week = b.week ? mondayOf(b.week) : null;
   const empty = !b.title && !b.note && !b.color && !b.course_id && (!b.col_span || b.col_span <= 1) && (!b.row_span || b.row_span <= 1);
+
+  if (week) {
+    if (b.reset_to_base) {
+      run('DELETE FROM cell_overrides WHERE week = ? AND period_id = ? AND day = ?', [week, b.period_id, b.day]);
+      return res.json({ ok: true, reset: true });
+    }
+    const baseExists = get('SELECT id FROM cells WHERE period_id = ? AND day = ?', [b.period_id, b.day]);
+    if (empty && !baseExists) {
+      // Nothing in the base and nothing entered — no override needed.
+      run('DELETE FROM cell_overrides WHERE week = ? AND period_id = ? AND day = ?', [week, b.period_id, b.day]);
+      return res.json({ ok: true, cleared: true });
+    }
+    run(`INSERT INTO cell_overrides (week, period_id, day, title, note, color, course_id, col_span, row_span, cleared)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(week, period_id, day) DO UPDATE SET
+           title=excluded.title, note=excluded.note, color=excluded.color,
+           course_id=excluded.course_id, col_span=excluded.col_span, row_span=excluded.row_span,
+           cleared=excluded.cleared`,
+      [week, b.period_id, b.day, b.title || null, b.note || null, b.color || null,
+       b.course_id || null, b.col_span || 1, b.row_span || 1, empty ? 1 : 0]);
+    return res.json(get('SELECT *, 1 AS override FROM cell_overrides WHERE week = ? AND period_id = ? AND day = ?',
+      [week, b.period_id, b.day]));
+  }
+
   if (empty) {
     run('DELETE FROM cells WHERE period_id = ? AND day = ?', [b.period_id, b.day]);
     return res.json({ ok: true, cleared: true });
@@ -155,13 +322,37 @@ r.delete('/cells/:id', (req, res) => {
 const LESSON_COLS = ['course_id', 'unit_id', 'class_id', 'period_id', 'date', 'title', 'objectives',
   'essential_question', 'standards', 'materials', 'bell_ringer', 'instruction',
   'guided_practice', 'independent_work', 'assessment', 'homework', 'reflection',
-  'status', 'is_substitute', 'position'];
+  'links', 'status', 'is_substitute', 'position'];
+
+// Full-text search (FTS5 with a LIKE fallback). Registered before /lessons/:id.
+r.get('/lessons/search', (req, res) => {
+  const q = String(req.query.q || '').trim();
+  if (!q) return res.json([]);
+  if (ftsAvailable) {
+    // Quote each token so user input can't break FTS query syntax.
+    const match = q.split(/\s+/).map(t => '"' + t.replace(/"/g, '""') + '"*').join(' ');
+    try {
+      const rows = all(
+        `SELECT l.*, snippet(lessons_fts, -1, '[', ']', ' … ', 12) AS snippet
+         FROM lessons_fts f JOIN lessons l ON l.id = f.rowid
+         WHERE lessons_fts MATCH ? ORDER BY rank LIMIT 50`, [match]);
+      return res.json(rows);
+    } catch { /* fall through to LIKE */ }
+  }
+  const like = '%' + q + '%';
+  res.json(all(
+    `SELECT * FROM lessons WHERE title LIKE ? OR objectives LIKE ? OR instruction LIKE ?
+       OR materials LIKE ? OR reflection LIKE ? ORDER BY date DESC LIMIT 50`,
+    [like, like, like, like, like]));
+});
 
 r.get('/lessons', (req, res) => {
-  const { date, course_id, unit_id } = req.query;
+  const { date, from, to, course_id, unit_id } = req.query;
   let sql = 'SELECT * FROM lessons WHERE 1=1';
   const p = [];
   if (date)      { sql += ' AND date = ?'; p.push(date); }
+  if (from)      { sql += ' AND date >= ?'; p.push(from); }
+  if (to)        { sql += ' AND date <= ?'; p.push(to); }
   if (course_id) { sql += ' AND course_id = ?'; p.push(course_id); }
   if (unit_id)   { sql += ' AND unit_id = ?'; p.push(unit_id); }
   sql += ' ORDER BY date, position, id';
@@ -203,8 +394,14 @@ r.post('/lessons/:id/make-substitute', (req, res) => {
   res.json(get('SELECT * FROM lessons WHERE id = ?', [req.params.id]));
 });
 r.delete('/lessons/:id', (req, res) => {
+  const l = get('SELECT * FROM lessons WHERE id = ?', [req.params.id]);
+  if (!l) return res.status(404).json({ error: 'Lesson not found' });
+  const undo_id = stashUndo(`lesson "${l.title}"`, {
+    label: `lesson "${l.title}"`,
+    rows: [{ table: 'lessons', rows: [l] }],
+  });
   run('DELETE FROM lessons WHERE id = ?', [req.params.id]);
-  res.json({ ok: true });
+  res.json({ ok: true, undo_id });
 });
 
 // ---- Events ----------------------------------------------------------------
@@ -230,13 +427,19 @@ r.put('/events/:id', (req, res) => {
     ['title', 'type', 'calendar', 'date', 'start_time', 'end_time', 'notes', 'course_id']));
 });
 r.delete('/events/:id', (req, res) => {
+  const e = get('SELECT * FROM events WHERE id = ?', [req.params.id]);
+  if (!e) return res.status(404).json({ error: 'Event not found' });
+  const undo_id = stashUndo(`event "${e.title}"`, {
+    label: `event "${e.title}"`,
+    rows: [{ table: 'events', rows: [e] }],
+  });
   run('DELETE FROM events WHERE id = ?', [req.params.id]);
-  res.json({ ok: true });
+  res.json({ ok: true, undo_id });
 });
 
 // ---- Tasks -----------------------------------------------------------------
 r.get('/tasks', (req, res) => {
-  res.json(all('SELECT * FROM tasks ORDER BY done, position, id'));
+  res.json(all('SELECT * FROM tasks ORDER BY done, (due_date IS NULL), due_date, position, id'));
 });
 r.post('/tasks', (req, res) => {
   const { title, due_date } = req.body;
@@ -248,8 +451,14 @@ r.put('/tasks/:id', (req, res) => {
   res.json(buildUpdate('tasks', req.params.id, req.body, ['title', 'done', 'due_date', 'position']));
 });
 r.delete('/tasks/:id', (req, res) => {
+  const t = get('SELECT * FROM tasks WHERE id = ?', [req.params.id]);
+  if (!t) return res.status(404).json({ error: 'Task not found' });
+  const undo_id = stashUndo(`task "${t.title}"`, {
+    label: `task "${t.title}"`,
+    rows: [{ table: 'tasks', rows: [t] }],
+  });
   run('DELETE FROM tasks WHERE id = ?', [req.params.id]);
-  res.json({ ok: true });
+  res.json({ ok: true, undo_id });
 });
 
 // ---- Students --------------------------------------------------------------
@@ -260,41 +469,53 @@ r.get('/students', (req, res) => {
 });
 
 // ---- Settings --------------------------------------------------------------
+const HIDDEN_SETTINGS = new Set(['session_secret']);
 r.get('/settings', (req, res) => {
   const rows = all('SELECT key, value FROM settings');
   const out = {};
-  for (const row of rows) out[row.key] = row.value;
+  for (const row of rows) if (!HIDDEN_SETTINGS.has(row.key)) out[row.key] = row.value;
   res.json(out);
 });
 r.put('/settings', (req, res) => {
-  for (const [k, v] of Object.entries(req.body)) setSetting(k, v);
+  for (const [k, v] of Object.entries(req.body)) {
+    if (!HIDDEN_SETTINGS.has(k)) setSetting(k, v);
+  }
   res.json({ ok: true });
 });
 
 // ---- Dashboard -------------------------------------------------------------
+// The client sends its own date/time (?date, ?now=HH:MM) so "current class"
+// works when the server runs in another timezone (e.g. UTC on Render).
 r.get('/dashboard', (req, res) => {
   const today = req.query.date || new Date().toISOString().slice(0, 10);
   const jsDay = new Date(today + 'T00:00:00').getDay();
   const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][jsDay];
   const dayKey = req.query.day || ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][jsDay];
+  const columns = getColumns();
 
-  // Today's classes come from the schedule grid (cells for today's column).
-  const classes = all(
-    `SELECT p.label AS period_label, p.start_time, p.end_time,
-            c.title AS name, c.note AS room,
-            COALESCE(c.color, co.color, '#0E7C7B') AS course_color
-     FROM cells c
-     JOIN periods p ON p.id = c.period_id
-     LEFT JOIN courses co ON co.id = c.course_id
-     WHERE c.day = ? AND c.title IS NOT NULL AND c.title <> ''
-     ORDER BY p.position, p.id`, [dayKey]);
+  // Today's classes come from the schedule grid, honoring this week's overrides.
+  const week = mondayOf(today);
+  const weekCells = cellsForWeek(week).filter(c => c.day === dayKey && c.title);
+  const periodById = Object.fromEntries(all('SELECT * FROM periods').map(p => [p.id, p]));
+  const classes = weekCells
+    .map(c => {
+      const p = periodById[c.period_id] || {};
+      const course = c.course_id ? get('SELECT color FROM courses WHERE id = ?', [c.course_id]) : null;
+      return {
+        period_label: p.label, start_time: p.start_time, end_time: p.end_time,
+        position: p.position ?? 0, pid: p.id,
+        name: c.title, room: c.note,
+        course_color: c.color || (course && course.color) || '#0E7C7B',
+      };
+    })
+    .sort((a, b) => (a.position - b.position) || (a.pid - b.pid));
 
   const lessons = all(
     `SELECT l.*, co.name AS course_name, co.color AS course_color FROM lessons l
      LEFT JOIN courses co ON co.id = l.course_id
      WHERE l.date = ? ORDER BY l.position, l.id`, [today]);
 
-  const tasks = all('SELECT * FROM tasks WHERE done = 0 ORDER BY position, id LIMIT 8');
+  const tasks = all('SELECT * FROM tasks WHERE done = 0 ORDER BY (due_date IS NULL), due_date, position, id LIMIT 8');
 
   const upcoming = all(
     `SELECT e.*, co.name AS course_name FROM events e
@@ -308,10 +529,11 @@ r.get('/dashboard', (req, res) => {
     c.progress = total ? Math.round((done / total) * 100) : 0;
   }
 
-  // "current" / "next" class relative to wall-clock time, when viewing today
-  const now = new Date();
-  const nowStr = now.toTimeString().slice(0, 5);
-  const isToday = today === new Date().toISOString().slice(0, 10);
+  // "current" / "next" class relative to the CLIENT's clock when provided,
+  // falling back to server wall time for local use.
+  const nowStr = /^\d{2}:\d{2}$/.test(req.query.now || '') ? req.query.now
+    : new Date().toTimeString().slice(0, 5);
+  const isToday = req.query.now ? true : today === new Date().toISOString().slice(0, 10);
   let current = null, next = null;
   if (isToday) {
     for (const c of classes) {
@@ -320,7 +542,7 @@ r.get('/dashboard', (req, res) => {
     }
   }
 
-  res.json({ today, dayKey, weekday, classes, lessons, tasks, upcoming, courses, current, next });
+  res.json({ today, dayKey, weekday, columns, classes, lessons, tasks, upcoming, courses, current, next });
 });
 
 export default r;

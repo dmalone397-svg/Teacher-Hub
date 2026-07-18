@@ -1,11 +1,14 @@
 // db.js — local SQLite database using Node 22's built-in node:sqlite (no native build).
+// Requires Node >= 22.13 (node:sqlite unflagged). See README.
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-// DATA_DIR lets a deploy point at a persistent disk (e.g. Render). Defaults to ./data locally.
+// DATA_DIR lets a deploy point at a persistent disk (e.g. Render) or the
+// Electron userData folder. Defaults to ./data locally.
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
@@ -79,6 +82,25 @@ CREATE TABLE IF NOT EXISTS cells (
   UNIQUE(period_id, day)
 );
 
+-- Per-week schedule overrides. The base grid in "cells" stays the template;
+-- a row here changes (or clears) one cell for one specific week only.
+-- week = ISO date of that week's Monday.
+CREATE TABLE IF NOT EXISTS cell_overrides (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  week       TEXT NOT NULL,
+  period_id  INTEGER NOT NULL REFERENCES periods(id) ON DELETE CASCADE,
+  day        TEXT NOT NULL,
+  title      TEXT,
+  note       TEXT,
+  color      TEXT,
+  course_id  INTEGER REFERENCES courses(id) ON DELETE SET NULL,
+  col_span   INTEGER DEFAULT 1,
+  row_span   INTEGER DEFAULT 1,
+  cleared    INTEGER DEFAULT 0,        -- 1 = "this cell is empty this week"
+  created_at TEXT DEFAULT (datetime('now')),
+  UNIQUE(week, period_id, day)
+);
+
 CREATE TABLE IF NOT EXISTS lessons (
   id                INTEGER PRIMARY KEY AUTOINCREMENT,
   course_id         INTEGER REFERENCES courses(id) ON DELETE SET NULL,
@@ -141,6 +163,22 @@ CREATE TABLE IF NOT EXISTS google_tokens (
   tokens     TEXT,
   updated_at TEXT DEFAULT (datetime('now'))
 );
+
+-- Short-lived stash of deleted rows so deletes can be undone from the UI.
+CREATE TABLE IF NOT EXISTS undo_log (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  label      TEXT,
+  payload    TEXT NOT NULL,            -- JSON: { rows: [...], relinks: [...] }
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_lessons_date    ON lessons(date);
+CREATE INDEX IF NOT EXISTS idx_lessons_course  ON lessons(course_id);
+CREATE INDEX IF NOT EXISTS idx_events_date     ON events(date);
+CREATE INDEX IF NOT EXISTS idx_events_google   ON events(google_id);
+CREATE INDEX IF NOT EXISTS idx_cells_period    ON cells(period_id);
+CREATE INDEX IF NOT EXISTS idx_overrides_week  ON cell_overrides(week);
+CREATE INDEX IF NOT EXISTS idx_students_course ON students(course_id);
 `);
 
 // ---- Lightweight migrations ------------------------------------------------
@@ -149,6 +187,45 @@ function ensureColumn(table, column, decl) {
   if (!cols.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
 }
 ensureColumn('lessons', 'period_id', 'INTEGER'); // link a lesson to a schedule period
+ensureColumn('lessons', 'links', 'TEXT');        // JSON array of {label, url}
+
+// ---- Full-text search over lessons (SQLite FTS5, built into node:sqlite) ----
+export let ftsAvailable = false;
+try {
+  db.exec(`
+    CREATE VIRTUAL TABLE IF NOT EXISTS lessons_fts USING fts5(
+      title, objectives, essential_question, standards, materials, bell_ringer,
+      instruction, guided_practice, independent_work, assessment, homework, reflection,
+      content='lessons', content_rowid='id'
+    );
+    CREATE TRIGGER IF NOT EXISTS lessons_fts_ai AFTER INSERT ON lessons BEGIN
+      INSERT INTO lessons_fts(rowid, title, objectives, essential_question, standards, materials,
+        bell_ringer, instruction, guided_practice, independent_work, assessment, homework, reflection)
+      VALUES (new.id, new.title, new.objectives, new.essential_question, new.standards, new.materials,
+        new.bell_ringer, new.instruction, new.guided_practice, new.independent_work, new.assessment,
+        new.homework, new.reflection);
+    END;
+    CREATE TRIGGER IF NOT EXISTS lessons_fts_ad AFTER DELETE ON lessons BEGIN
+      INSERT INTO lessons_fts(lessons_fts, rowid, title) VALUES ('delete', old.id, old.title);
+    END;
+    CREATE TRIGGER IF NOT EXISTS lessons_fts_au AFTER UPDATE ON lessons BEGIN
+      INSERT INTO lessons_fts(lessons_fts, rowid, title) VALUES ('delete', old.id, old.title);
+      INSERT INTO lessons_fts(rowid, title, objectives, essential_question, standards, materials,
+        bell_ringer, instruction, guided_practice, independent_work, assessment, homework, reflection)
+      VALUES (new.id, new.title, new.objectives, new.essential_question, new.standards, new.materials,
+        new.bell_ringer, new.instruction, new.guided_practice, new.independent_work, new.assessment,
+        new.homework, new.reflection);
+    END;
+  `);
+  // One-time backfill for databases created before FTS existed.
+  const n = db.prepare(`SELECT count(*) n FROM lessons_fts`).get().n;
+  const total = db.prepare(`SELECT count(*) n FROM lessons`).get().n;
+  if (total > 0 && n === 0) db.exec(`INSERT INTO lessons_fts(lessons_fts) VALUES ('rebuild')`);
+  ftsAvailable = true;
+} catch (e) {
+  // FTS5 missing from this SQLite build — search falls back to LIKE.
+  console.warn('lessons_fts unavailable, search will use LIKE:', e.message);
+}
 
 // ---- Helpers ---------------------------------------------------------------
 export function all(sql, params = []) { return db.prepare(sql).all(...params); }
@@ -163,6 +240,32 @@ export function setSetting(key, value) {
   run(`INSERT INTO settings (key, value) VALUES (?, ?)
        ON CONFLICT(key) DO UPDATE SET value = excluded.value`, [key, String(value)]);
 }
+
+// Stable secret for signing session cookies. Prefers SESSION_SECRET from the
+// environment; otherwise generates one random value on first run and persists
+// it, so local sessions survive restarts without deriving from the password.
+export function getSessionSecret() {
+  if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
+  let s = getSetting('session_secret');
+  if (!s) { s = crypto.randomBytes(32).toString('hex'); setSetting('session_secret', s); }
+  return s;
+}
+
+// ---- Undo support ------------------------------------------------------------
+// Stash rows (and any foreign keys that will be nulled) before a delete;
+// returns an undo id the client can POST back to restore everything.
+export function stashUndo(label, payload) {
+  const r = run('INSERT INTO undo_log (label, payload) VALUES (?, ?)', [label, JSON.stringify(payload)]);
+  return r.lastInsertRowid;
+}
+export function popUndo(id) {
+  const row = get('SELECT * FROM undo_log WHERE id = ?', [id]);
+  if (!row) return null;
+  run('DELETE FROM undo_log WHERE id = ?', [id]);
+  return JSON.parse(row.payload);
+}
+// Keep the log tidy — anything older than a day is no longer undoable anyway.
+run(`DELETE FROM undo_log WHERE created_at < datetime('now', '-1 day')`);
 
 export const DEFAULT_COLUMNS = [
   { key: 'mon', label: 'Monday' }, { key: 'tue', label: 'Tuesday' },

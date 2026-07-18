@@ -12,6 +12,8 @@ services:
         sync: false
       - key: SESSION_SECRET   # Render generates a long random value
         generateValue: true
+      - key: TZ               # keeps dates/times in your local zone (server runs UTC otherwise)
+        value: America/New_York
       - key: DATA_DIR
         value: /var/data
       # Optional Google Classroom sync — set these only if you use it:

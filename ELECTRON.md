@@ -13,7 +13,7 @@ This folder contains the Electron wrapper that turns TeacherHub into a proper Wi
 
 ```bash
 npm install                    # Install all deps (including Electron)
-npm run electron-dev          # Starts server + opens Electron window with dev tools
+npm run electron-dev          # Opens the Electron window in dev mode (start `npm run dev` separately for server logs)
 ```
 
 Then you can edit the code and see changes (or refresh the window with F5).

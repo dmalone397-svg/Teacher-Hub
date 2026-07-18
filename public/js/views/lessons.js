@@ -1,6 +1,6 @@
 // views/lessons.js — the daily lesson planner.
 import { api } from '../api.js';
-import { h, todayISO, fmtDate, toast } from '../util.js';
+import { h, todayISO, fmtDate, toast, debounce, undoToast, dateModal, parseLinks } from '../util.js';
 
 const FIELDS = [
   ['objectives', 'Objectives', 'What students will know or be able to do.'],
@@ -17,10 +17,12 @@ const FIELDS = [
 ];
 
 export default async function mount(root, { setTopbar, params }) {
-  const [courses, periods, lessons] = await Promise.all([
+  let [courses, periods, lessons] = await Promise.all([
     api.get('/courses'), api.get('/schedule'), api.get('/lessons'),
   ]).then(([c, sched, l]) => [c, sched.periods, l]);
   let selectedId = params.id ? Number(params.id) : null;
+  let searchResults = null; // null = not searching; [] = searching, no hits
+  let dirty = false;
 
   setTopbar('Lesson planner', 'Plan, reflect, and reuse your daily lessons',
     h('button.btn.primary', { onclick: () => newLesson(params.date || todayISO()) }, '+ New lesson'));
@@ -29,23 +31,48 @@ export default async function mount(root, { setTopbar, params }) {
   const editCol = h('div', {});
   root.appendChild(h('div.lesson-layout', {}, [listCol, editCol]));
 
+  // Warn if leaving the page with unsaved keystrokes (autosave usually beats this).
+  const beforeUnload = (e) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } };
+  window.addEventListener('beforeunload', beforeUnload);
+  window.addEventListener('hashchange', () => window.removeEventListener('beforeunload', beforeUnload), { once: true });
+
   async function newLesson(date) {
     const l = await api.post('/lessons', { title: 'Untitled lesson', date });
     lessons.unshift(l);
     selectedId = l.id;
+    searchResults = null;
     renderList(); renderEditor();
   }
 
+  const runSearch = debounce(async (q) => {
+    if (!q.trim()) { searchResults = null; renderList(); return; }
+    try {
+      searchResults = await api.get('/lessons/search?q=' + encodeURIComponent(q.trim()));
+      renderList();
+    } catch { /* ignore transient errors while typing */ }
+  }, 350);
+
   function renderList() {
+    const shown = searchResults ?? lessons;
     listCol.innerHTML = '';
-    listCol.appendChild(h('p.eyebrow', {}, `All lessons (${lessons.length})`));
-    if (!lessons.length) { listCol.appendChild(h('div.empty', {}, 'No lessons yet.')); return; }
-    const sorted = [...lessons].sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.id - a.id);
+    const searchInput = h('input.input', {
+      placeholder: 'Search all lessons…', value: '',
+      oninput: (e) => runSearch(e.target.value),
+      style: 'margin-bottom:10px',
+    });
+    listCol.appendChild(searchInput);
+    listCol.appendChild(h('p.eyebrow', {},
+      searchResults ? `Search results (${shown.length})` : `All lessons (${shown.length})`));
+    if (!shown.length) {
+      listCol.appendChild(h('div.empty', {}, searchResults ? 'No lessons match.' : 'No lessons yet.'));
+      return;
+    }
+    const sorted = [...shown].sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.id - a.id);
     for (const l of sorted) {
       const course = courses.find(c => c.id === l.course_id);
       listCol.appendChild(h('div.lesson-list-item', {
         class: l.id === selectedId ? 'lesson-list-item active' : 'lesson-list-item',
-        onclick: () => { selectedId = l.id; renderList(); renderEditor(); },
+        onclick: () => { selectLesson(l.id); },
       }, [
         h('div.lt', {}, l.title),
         h('div.lm', {}, [
@@ -54,8 +81,18 @@ export default async function mount(root, { setTopbar, params }) {
           l.is_substitute ? h('span.tag-sub', {}, 'SUB') : '',
           l.status === 'completed' ? h('span.tag-done', {}, '✓') : '',
         ]),
+        l.snippet ? h('div.snip', { html: l.snippet.replace(/</g, '&lt;').replace(/\[/g, '<mark>').replace(/\]/g, '</mark>') }) : null,
       ]));
     }
+  }
+
+  async function selectLesson(id) {
+    selectedId = id;
+    // A search hit may not be in the loaded list yet.
+    if (!lessons.find(x => x.id === id)) {
+      try { lessons.unshift(await api.get('/lessons/' + id)); } catch { /* deleted meanwhile */ }
+    }
+    renderList(); renderEditor();
   }
 
   function renderEditor() {
@@ -67,12 +104,9 @@ export default async function mount(root, { setTopbar, params }) {
     const l = lessons.find(x => x.id === selectedId);
     if (!l) { selectedId = null; renderEditor(); return; }
 
-    const course = courses.find(c => c.id === l.course_id);
-    const units = course ? course.units : [];
-
     const titleInput = h('input.input', { value: l.title, style: 'font-size:18px;font-weight:600' });
 
-    const courseSel = h('select.input', { onchange: () => rebuildUnits() },
+    const courseSel = h('select.input', { onchange: () => { rebuildUnits(); markDirty(); } },
       [h('option', { value: '' }, '— Course —'),
        ...courses.map(c => h('option', { value: c.id, selected: c.id === l.course_id }, c.name))]);
     const unitSel = h('select.input', {});
@@ -104,7 +138,37 @@ export default async function mount(root, { setTopbar, params }) {
       ]);
     });
 
-    async function save(quiet) {
+    // ---- Resource links (Drive docs, YouTube, Classroom posts…) ------------
+    let links = parseLinks(l.links);
+    const linksWrap = h('div', {});
+    function renderLinks() {
+      linksWrap.innerHTML = '';
+      links.forEach((lk, i) => {
+        linksWrap.appendChild(h('div.linkrow', {}, [
+          h('a.linktext', { href: lk.url, target: '_blank', rel: 'noopener' }, lk.label || lk.url),
+          h('button.iconbtn', { title: 'Remove', onclick: () => { links.splice(i, 1); renderLinks(); markDirty(); autosave(); }, html: '&times;' }),
+        ]));
+      });
+      const urlIn = h('input.input', { placeholder: 'Paste a URL (Drive doc, YouTube, site…)', style: 'flex:2' });
+      const labelIn = h('input.input', { placeholder: 'Label (optional)', style: 'flex:1' });
+      const add = () => {
+        let u = urlIn.value.trim();
+        if (!u) return;
+        if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+        links.push({ url: u, label: labelIn.value.trim() });
+        urlIn.value = ''; labelIn.value = '';
+        renderLinks(); markDirty(); autosave();
+      };
+      urlIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') add(); });
+      linksWrap.appendChild(h('div', { style: 'display:flex;gap:8px;margin-top:6px' }, [
+        urlIn, labelIn, h('button.btn.sm', { onclick: add }, 'Add'),
+      ]));
+    }
+    renderLinks();
+
+    // ---- Autosave -----------------------------------------------------------
+    const saveStatus = h('span.save-status', {}, '');
+    function currentBody() {
       const body = {
         title: titleInput.value || 'Untitled lesson',
         course_id: Number(courseSel.value) || null,
@@ -112,35 +176,63 @@ export default async function mount(root, { setTopbar, params }) {
         period_id: Number(periodSel.value) || null,
         date: dateInput.value || null,
         status: statusSel.value,
+        links: JSON.stringify(links),
       };
       for (const [k] of FIELDS) body[k] = fieldEls[k].value || null;
-      const updated = await api.put('/lessons/' + l.id, body);
-      Object.assign(l, updated);
-      if (!quiet) { toast('Lesson saved'); renderList(); }
+      return body;
     }
+    async function save(quiet) {
+      saveStatus.textContent = 'Saving…';
+      try {
+        const updated = await api.put('/lessons/' + l.id, currentBody());
+        Object.assign(l, updated);
+        dirty = false;
+        saveStatus.textContent = 'Saved ✓';
+        setTimeout(() => { if (saveStatus.textContent === 'Saved ✓') saveStatus.textContent = ''; }, 2000);
+        if (!quiet) renderList();
+      } catch (e) {
+        saveStatus.textContent = '';
+        toast('Save failed: ' + e.message, 'error');
+      }
+    }
+    const autosave = debounce(() => save(true), 900);
+    function markDirty() { dirty = true; saveStatus.textContent = 'Unsaved…'; autosave(); }
+    for (const el of [titleInput, dateInput, ...Object.values(fieldEls)])
+      el.addEventListener('input', markDirty);
+    for (const el of [unitSel, periodSel, statusSel])
+      el.addEventListener('change', markDirty);
 
     const saveBar = h('div.save-bar', {}, [
-      h('button.btn.primary', { onclick: () => save(false) }, 'Save lesson'),
+      h('button.btn.primary', { onclick: async () => { autosave.cancel(); await save(false); toast('Lesson saved'); } }, 'Save lesson'),
+      saveStatus,
       h('button.btn.sm', { onclick: async () => {
-          const date = prompt('Duplicate to which date? (YYYY-MM-DD)', l.date || todayISO());
-          if (date === null) return;
+          const date = await dateModal('Duplicate lesson to…', l.date || todayISO(), 'Duplicate');
+          if (!date) return;
+          autosave.cancel(); await save(true);
           const copy = await api.post(`/lessons/${l.id}/duplicate`, { date });
-          lessons.unshift(copy); selectedId = copy.id; renderList(); renderEditor(); toast('Duplicated');
+          lessons.unshift(copy); selectedId = copy.id; searchResults = null; renderList(); renderEditor(); toast('Duplicated');
         } }, 'Duplicate'),
       h('button.btn.sm', { onclick: async () => {
-          const date = prompt('Move to which date? (YYYY-MM-DD)', l.date || todayISO());
+          const date = await dateModal('Move lesson to…', l.date || todayISO(), 'Move');
           if (!date) return;
-          await save(true); dateInput.value = date; await save(true); renderList(); toast('Moved to ' + date);
+          dateInput.value = date;
+          autosave.cancel(); await save(false); toast('Moved to ' + date);
         } }, 'Move date'),
       !l.is_substitute ? h('button.btn.sm', { onclick: async () => {
           await api.post(`/lessons/${l.id}/make-substitute`); l.is_substitute = 1; renderList(); renderEditor(); toast('Marked as substitute lesson');
         } }, 'Make sub plan') : h('span.tag-sub', {}, 'Substitute lesson'),
+      h('button.btn.sm', { onclick: () => { location.hash = `#/print?date=${l.date || todayISO()}`; } }, 'Print day'),
       h('span.spacer', { style: 'flex:1' }),
       h('button.btn.sm.danger', { onclick: async () => {
-          if (!confirm('Delete this lesson?')) return;
-          await api.del('/lessons/' + l.id);
+          autosave.cancel();
+          const res = await api.del('/lessons/' + l.id);
           const i = lessons.findIndex(x => x.id === l.id); if (i >= 0) lessons.splice(i, 1);
-          selectedId = null; renderList(); renderEditor(); toast('Deleted');
+          if (searchResults) searchResults = searchResults.filter(x => x.id !== l.id);
+          selectedId = null; dirty = false; renderList(); renderEditor();
+          undoToast(`Deleted "${l.title}"`, res.undo_id, async () => {
+            lessons = await api.get('/lessons');
+            selectedId = l.id; searchResults = null; renderList(); renderEditor();
+          });
         } }, 'Delete'),
     ]);
 
@@ -156,6 +248,7 @@ export default async function mount(root, { setTopbar, params }) {
         h('div.field', { style: 'flex:1' }, [h('label', {}, 'Status'), statusSel]),
       ]),
       ...fieldNodes,
+      h('div.field', {}, [h('label', {}, ['Links & resources', h('span.muted', { style: 'font-weight:400;font-size:12px' }, ' Drive docs, videos, Classroom posts')]), linksWrap]),
       saveBar,
     ]));
   }

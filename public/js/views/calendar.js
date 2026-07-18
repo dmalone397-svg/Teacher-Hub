@@ -1,6 +1,6 @@
 // views/calendar.js — month calendar of lessons + events.
 import { api } from '../api.js';
-import { h, todayISO, fmtDate, fmtTime, modal, toast, EVENT_TYPES, labelType } from '../util.js';
+import { h, todayISO, fmtDate, fmtTime, modal, toast, undoToast, EVENT_TYPES, labelType } from '../util.js';
 
 export default async function mount(root, { setTopbar }) {
   const now = new Date();
@@ -14,12 +14,12 @@ export default async function mount(root, { setTopbar }) {
     const last = iso(year, month, new Date(year, month + 1, 0).getDate());
     const [events, lessons] = await Promise.all([
       api.get(`/events?from=${first}&to=${last}`),
-      api.get(`/lessons`),
+      api.get(`/lessons?from=${first}&to=${last}`),
     ]);
     const byDay = {};
     const push = (d, item) => { (byDay[d] ||= []).push(item); };
     for (const e of events) if (e.date) push(e.date, { kind: 'event', type: e.type, title: e.title, ref: e });
-    for (const l of lessons) if (l.date && l.date >= first && l.date <= last)
+    for (const l of lessons) if (l.date)
       push(l.date, { kind: 'lesson', type: 'lesson', title: l.title, ref: l });
     render(byDay);
   }
@@ -118,7 +118,7 @@ export default async function mount(root, { setTopbar }) {
       h('div.field', {}, [h('label', {}, 'Notes'), notes]),
     ]);
     const foot = h('div.modal-foot', {}, [
-      ev ? h('button.btn.danger', { style: 'margin-right:auto', onclick: async () => { await api.del('/events/' + ev.id); ov.remove(); load(); toast('Deleted'); } }, 'Delete') : null,
+      ev ? h('button.btn.danger', { style: 'margin-right:auto', onclick: async () => { const res = await api.del('/events/' + ev.id); ov.remove(); load(); undoToast(`Deleted "${ev.title}"`, res.undo_id, load); } }, 'Delete') : null,
       h('button.btn', { onclick: () => ov.remove() }, 'Cancel'),
       h('button.btn.primary', { onclick: async () => {
         const payload = { title: title.value.trim(), type: type.value, calendar: cal.value, date: date.value, start_time: start.value || null, end_time: end.value || null, course_id: Number(courseSel.value) || null, notes: notes.value || null };

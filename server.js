@@ -1,5 +1,6 @@
 // server.js — TeacherHub server (local or hosted).
-import 'dotenv/config';
+// Env vars come from --env-file-if-exists=.env in the npm scripts (Node 22.9+),
+// or from the environment itself (Render dashboard / Electron spawn).
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,6 +23,9 @@ app.use(requireAuth);
 
 app.use('/api/google', googleRoutes);
 app.use('/api', apiRoutes);
+
+// Unknown API routes get a JSON 404, not the SPA shell.
+app.use('/api', (req, res) => res.status(404).json({ error: `No such API route: ${req.method} ${req.originalUrl}` }));
 
 app.use(express.static(path.join(__dirname, 'public')));
 

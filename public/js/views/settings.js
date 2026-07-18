@@ -46,13 +46,33 @@ export default async function mount(root, { setTopbar, params }) {
     }
     grid.appendChild(h('div.card', {}, [h('h3', {}, 'Google Classroom'), gBody]));
 
-    // --- About / data card ---
+    // --- Data & backup card ---
     grid.appendChild(h('div.card', {}, [
-      h('h3', {}, 'About this app'),
+      h('h3', {}, 'Data & backup'),
       h('p.muted', { style: 'font-size:13.5px;line-height:1.7' },
-        'TeacherHub runs entirely on your computer. All data lives in a local SQLite file at data/teacherhub.db — back that file up to keep your plans safe. Nothing is sent anywhere except Google, and only when you sync.'),
-      h('p', { style: 'font-weight:600;margin:12px 0 4px' }, 'Coming next'),
-      h('p.muted', { style: 'font-size:13.5px' }, 'AI lesson assistant, substitute-plan PDF export, assessment & resource library, and curriculum-standard reports.'),
+        'All data lives in a local SQLite file. Download a backup regularly — restoring is as simple as dropping the .db file back into your data folder.'),
+      h('div', { style: 'display:flex;gap:10px;flex-wrap:wrap;margin-top:8px' }, [
+        h('a.btn.primary', { href: '/api/backup' }, 'Download backup (.db)'),
+        h('a.btn', { href: '/api/export.json' }, 'Export all (.json)'),
+      ]),
+    ]));
+
+    // --- Print / sub-plan details ---
+    const settings = await api.get('/settings').catch(() => ({}));
+    const teacher = h('input.input', { value: settings.teacher_name || '', placeholder: 'e.g. Mr. Dan' });
+    const room = h('input.input', { value: settings.room_number || '', placeholder: 'e.g. 214' });
+    const saveDetails = async () => {
+      await api.put('/settings', { teacher_name: teacher.value.trim(), room_number: room.value.trim() });
+      toast('Saved');
+    };
+    grid.appendChild(h('div.card', {}, [
+      h('h3', {}, 'Print & sub-plan details'),
+      h('p.muted', { style: 'font-size:13.5px' }, 'Shown in the header of printed daily plans and substitute plans.'),
+      h('div.row', {}, [
+        h('div.field', { style: 'flex:1' }, [h('label', {}, 'Teacher name'), teacher]),
+        h('div.field', { style: 'flex:1' }, [h('label', {}, 'Room'), room]),
+      ]),
+      h('button.btn.sm', { onclick: saveDetails }, 'Save details'),
     ]));
 
     root.appendChild(grid);

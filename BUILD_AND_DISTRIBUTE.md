@@ -134,7 +134,7 @@ To test changes while building:
 
 ```bash
 npm install                   # Install deps
-npm run electron-dev         # Starts server + Electron window with dev tools
+npm run electron-dev         # Opens the Electron window in dev mode
 ```
 
 Edit code, press F5 in the Electron window to reload. When happy, rebuild the installer.
