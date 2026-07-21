@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Curriculum Planner · TeacherHub</title>
+<style>
+  :root { --bd:#d8dce3; --mut:#5b6472; --bg:#f6f7f9; --accent:#2f6df6; --ok:#1c7c4a; --warn:#9a5b00; }
+  * { box-sizing: border-box; }
+  body { font: 15px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; color:#1c2330; margin:0; background:var(--bg); }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 24px 18px 64px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 0; }
+  p.sub { color: var(--mut); margin: 0 0 20px; }
+  .card { background:#fff; border:1px solid var(--bd); border-radius:10px; padding:16px; margin-bottom:14px; }
+  label { display:block; font-weight:600; font-size:13px; margin:10px 0 4px; }
+  input[type=text], input[type=date], textarea, select {
+    width:100%; padding:8px 10px; border:1px solid var(--bd); border-radius:7px; font:inherit; background:#fff;
+  }
+  textarea { min-height:60px; resize:vertical; }
+  .row { display:flex; gap:12px; flex-wrap:wrap; }
+  .row > div { flex:1; min-width:130px; }
+  button { font:inherit; border:0; border-radius:7px; padding:9px 16px; cursor:pointer; }
+  .primary { background:var(--accent); color:#fff; }
+  .ghost { background:#eef1f6; color:#1c2330; border:1px solid var(--bd); }
+  .mini { padding:5px 10px; font-size:13px; }
+  button:disabled { opacity:.55; cursor:default; }
+  .bar { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:12px; }
+  .note { font-size:12px; color:var(--mut); }
+  .err { color:#b00020; font-size:13px; white-space:pre-wrap; margin-top:6px; }
+  .ok { color:var(--ok); }
+  a { color:var(--accent); cursor:pointer; }
+  hr { border:0; border-top:1px solid var(--bd); margin:10px 0; }
+
+  .planlist li { list-style:none; }
+  .planlist ul { padding:0; margin:0; }
+  .plan-item { display:flex; justify-content:space-between; align-items:center; padding:10px 0; border-top:1px solid var(--bd); }
+  .plan-item:first-child { border-top:0; }
+  .pill { display:inline-block; background:#eef1f6; border-radius:20px; padding:1px 9px; font-size:12px; margin-left:6px; color:var(--mut); }
+
+  .summary { display:flex; gap:18px; flex-wrap:wrap; margin:4px 0 14px; }
+  .summary .box { background:var(--bg); border:1px solid var(--bd); border-radius:8px; padding:8px 14px; min-width:120px; }
+  .summary .big { font-size:20px; font-weight:600; }
+
+  .topic { border:1px solid var(--bd); border-radius:9px; padding:12px 14px; margin:10px 0; }
+  .topic-head { display:flex; align-items:center; gap:8px; }
+  .topic-head .ttl { font-weight:600; flex:1; }
+  .drag { cursor:grab; color:var(--mut); user-select:none; padding:0 4px; }
+  .topic.dragging { opacity:.5; }
+  .status-pick { max-width:150px; }
+  .tone-ok { color:var(--ok); }
+  .tone-warn { color:var(--warn); }
+  .tone-muted { color:var(--mut); }
+  .variance { font-size:12px; margin-left:auto; }
+  .dategrid { display:flex; gap:12px; flex-wrap:wrap; }
+  .dategrid > div { flex:1; min-width:120px; }
+  .planned-col label { color:var(--accent); }
+  .actual-col label { color:var(--ok); }
+  .hide { display:none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Curriculum Planner</h1>
+  <p class="sub">One plan per section. Lay out your topics, set a planned window, then track what actually got taught.</p>
+
+  <!-- ============ LIST VIEW ============ -->
+  <div id="listView">
+    <div class="card">
+      <h2>Your section plans</h2>
+      <div class="planlist" id="planList"><p class="note">Loading…</p></div>
+    </div>
+    <div class="card">
+      <h2>New section plan</h2>
+      <div class="row">
+        <div><label>Section name</label><input id="np-section" type="text" placeholder="6th Grade Tech — Period 3" /></div>
+        <div><label>Grade level</label><input id="np-grade" type="text" placeholder="6th grade" /></div>
+      </div>
+      <div class="row">
+        <div><label>Subject (optional)</label><input id="np-subject" type="text" placeholder="Technology / Coding" /></div>
+        <div><label>School year (optional)</label><input id="np-year" type="text" placeholder="2026–27" /></div>
+      </div>
+      <div class="bar">
+        <button class="primary" id="createBtn">Create plan</button>
+        <span class="note" id="createMsg"></span>
+      </div>
+      <div class="err" id="createErr"></div>
+    </div>
+  </div>
+
+  <!-- ============ PLAN DETAIL VIEW ============ -->
+  <div id="detailView" class="hide">
+    <div class="bar" style="margin-bottom:8px">
+      <a id="backLink">← All plans</a>
+    </div>
+    <div class="card">
+      <div class="row">
+        <div><label>Section name</label><input id="d-section" type="text" /></div>
+        <div><label>Grade level</label><input id="d-grade" type="text" /></div>
+      </div>
+      <div class="row">
+        <div><label>Subject</label><input id="d-subject" type="text" /></div>
+        <div><label>School year</label><input id="d-year" type="text" /></div>
+      </div>
+      <label>Notes (optional)</label>
+      <textarea id="d-notes" placeholder="Anything about this section — pace, ability level, reminders…"></textarea>
+      <div class="bar">
+        <button class="ghost mini" id="savePlanBtn">Save section details</button>
+        <button class="ghost mini" id="dupBtn">Duplicate into another section</button>
+        <button class="ghost mini" id="delPlanBtn" style="margin-left:auto; background:#f6dada; border-color:#e3b5b5; color:#7a1f1f">Delete plan</button>
+        <span class="note" id="planMsg"></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Progress</h2>
+      <div class="summary" id="summary"></div>
+    </div>
+
+    <div class="card">
+      <h2>Topics</h2>
+      <p class="note">Drag the ⠿ handle to reorder. Set a <span class="tone-muted" style="color:var(--accent)">planned</span> window when you build the plan; fill the <span class="tone-ok">actual</span> dates as you teach.</p>
+      <div id="topics"></div>
+      <div class="bar">
+        <input id="newTopicTitle" type="text" placeholder="New topic title (e.g. Intro to Tinkercad)" style="flex:1; min-width:200px" />
+        <button class="primary mini" id="addTopicBtn">Add topic</button>
+      </div>
+      <div class="err" id="topicErr"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const API = '/api/curriculum';
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;' }[c]));
+let plan = null;                 // currently open plan { ...meta, topics: [] }
+let saveTimers = {};             // debounce per-topic autosave
+
+// ---------- API helpers ----------
+async function api(path, method = 'GET', body) {
+  const res = await fetch(API + path, {
+    method,
+    headers: body ? { 'content-type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error + (data.details ? '\n' + data.details.join('\n') : ''));
+  return data;
+}
+
+// ---------- pacing variance (mirrors schema.js) ----------
+function variance(t, today = new Date()) {
+  const d2 = (s) => (s ? new Date(s + 'T00:00:00') : null);
+  const ps = d2(t.plannedStart), pe = d2(t.plannedEnd), as = d2(t.actualStart), ae = d2(t.actualEnd);
+  const day = 864e5, diff = (a, b) => Math.round((a - b) / day), plural = (n) => Math.abs(n) === 1 ? '' : 's';
+  if (t.status === 'done') {
+    if (pe && ae) { const d = diff(ae, pe);
+      if (d > 0) return { label: `finished ${d} day${plural(d)} late`, tone: 'warn' };
+      if (d < 0) return { label: `finished ${-d} day${plural(d)} early`, tone: 'ok' };
+      return { label: 'finished on plan', tone: 'ok' }; }
+    return { label: 'done', tone: 'ok' };
+  }
+  if (t.status === 'in_progress') {
+    if (ps && as) { const d = diff(as, ps);
+      if (d > 0) return { label: `started ${d} day${plural(d)} late`, tone: 'warn' };
+      if (d < 0) return { label: `started ${-d} day${plural(d)} early`, tone: 'ok' }; }
+    return { label: 'in progress', tone: 'muted' };
+  }
+  if (ps && today > ps) { const d = diff(today, ps); return { label: `${d} day${plural(d)} behind`, tone: 'warn' }; }
+  return { label: 'not started', tone: 'muted' };
+}
+
+// ---------- list view ----------
+async function loadList() {
+  try {
+    const { plans } = await api('/');
+    if (!plans.length) { $('planList').innerHTML = '<p class="note">No plans yet — create one below.</p>'; return; }
+    $('planList').innerHTML = '<ul>' + plans.map((p) =>
+      `<li class="plan-item">
+        <div><a data-open="${esc(p.id)}">${esc(p.sectionName)}</a>
+          <span class="pill">${esc(p.gradeLevel)}</span>
+          <span class="pill">${p.topicCount} topic${p.topicCount === 1 ? '' : 's'}</span></div>
+        <button class="ghost mini" data-open="${esc(p.id)}">Open</button>
+      </li>`).join('') + '</ul>';
+    $('planList').querySelectorAll('[data-open]').forEach((el) =>
+      el.onclick = () => openPlan(el.dataset.open));
+  } catch (e) { $('planList').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+
+async function createPlan() {
+  $('createErr').textContent = '';
+  const body = {
+    sectionName: $('np-section').value.trim(), gradeLevel: $('np-grade').value.trim(),
+    subject: $('np-subject').value.trim() || null, schoolYear: $('np-year').value.trim() || null,
+  };
+  $('createBtn').disabled = true;
+  try {
+    const { plan } = await api('/', 'POST', body);
+    $('np-section').value = $('np-grade').value = $('np-subject').value = $('np-year').value = '';
+    openPlan(plan.id);
+  } catch (e) { $('createErr').textContent = e.message; }
+  finally { $('createBtn').disabled = false; }
+}
+
+// ---------- detail view ----------
+async function openPlan(id) {
+  const { plan: p } = await api('/' + id);
+  plan = p;
+  $('listView').classList.add('hide');
+  $('detailView').classList.remove('hide');
+  $('d-section').value = p.sectionName || '';
+  $('d-grade').value = p.gradeLevel || '';
+  $('d-subject').value = p.subject || '';
+  $('d-year').value = p.schoolYear || '';
+  $('d-notes').value = p.notes || '';
+  renderTopics();
+  renderSummary();
+  window.scrollTo(0, 0);
+}
+
+function backToList() {
+  plan = null;
+  $('detailView').classList.add('hide');
+  $('listView').classList.remove('hide');
+  loadList();
+}
+
+function renderSummary() {
+  const total = plan.topics.length;
+  const done = plan.topics.filter((t) => t.status === 'done').length;
+  const inprog = plan.topics.filter((t) => t.status === 'in_progress').length;
+  const behind = plan.topics.filter((t) => variance(t).tone === 'warn').length;
+  $('summary').innerHTML = `
+    <div class="box"><div class="big">${done}/${total}</div><div class="note">topics done</div></div>
+    <div class="box"><div class="big">${inprog}</div><div class="note">in progress</div></div>
+    <div class="box"><div class="big ${behind ? 'tone-warn' : 'tone-ok'}">${behind}</div><div class="note">behind plan</div></div>`;
+}
+
+function topicEl(t) {
+  const el = document.createElement('div');
+  el.className = 'topic';
+  el.draggable = true;
+  el.dataset.id = t.id;
+  const v = variance(t);
+  el.innerHTML = `
+    <div class="topic-head">
+      <span class="drag" title="Drag to reorder">⠿</span>
+      <input class="ttl" type="text" value="${esc(t.title)}" />
+      <select class="status-pick">
+        <option value="not_started">Not started</option>
+        <option value="in_progress">In progress</option>
+        <option value="done">Done</option>
+      </select>
+      <button class="ghost mini t-del" title="Delete topic" style="background:#f6dada; border-color:#e3b5b5; color:#7a1f1f">✕</button>
+    </div>
+    <div class="variance tone-${v.tone}">${esc(v.label)}</div>
+    <label>Description / plan (optional)</label>
+    <textarea class="t-desc" placeholder="What this topic covers, key activities, resources…">${esc(t.description || '')}</textarea>
+    <div class="dategrid">
+      <div class="planned-col"><label>Planned start</label><input class="t-ps" type="date" value="${esc(t.plannedStart || '')}" /></div>
+      <div class="planned-col"><label>Planned end</label><input class="t-pe" type="date" value="${esc(t.plannedEnd || '')}" /></div>
+      <div class="actual-col"><label>Actually started</label><input class="t-as" type="date" value="${esc(t.actualStart || '')}" /></div>
+      <div class="actual-col"><label>Actually finished</label><input class="t-ae" type="date" value="${esc(t.actualEnd || '')}" /></div>
+    </div>
+    <label>What actually happened (log — optional)</label>
+    <textarea class="t-log" placeholder="Ran long on the 3D modeling piece; skipped the extension activity…">${esc(t.log || '')}</textarea>`;
+
+  el.querySelector('.status-pick').value = t.status || 'not_started';
+
+  const save = () => queueSave(t.id, el);
+  el.querySelector('.ttl').oninput = save;
+  el.querySelector('.t-desc').oninput = save;
+  el.querySelector('.t-log').oninput = save;
+  el.querySelector('.status-pick').onchange = save;
+  ['.t-ps', '.t-pe', '.t-as', '.t-ae'].forEach((s) => el.querySelector(s).onchange = save);
+  el.querySelector('.t-del').onclick = () => delTopic(t.id);
+
+  // drag to reorder
+  el.addEventListener('dragstart', () => el.classList.add('dragging'));
+  el.addEventListener('dragend', () => { el.classList.remove('dragging'); persistOrder(); });
+  return el;
+}
+
+function renderTopics() {
+  const host = $('topics');
+  host.innerHTML = '';
+  if (!plan.topics.length) host.innerHTML = '<p class="note">No topics yet. Add your first below.</p>';
+  plan.topics.forEach((t) => host.appendChild(topicEl(t)));
+
+  host.ondragover = (e) => {
+    e.preventDefault();
+    const dragging = host.querySelector('.dragging');
+    if (!dragging) return;
+    const after = [...host.querySelectorAll('.topic:not(.dragging)')].find((c) => {
+      const box = c.getBoundingClientRect();
+      return e.clientY < box.top + box.height / 2;
+    });
+    if (after) host.insertBefore(dragging, after); else host.appendChild(dragging);
+  };
+}
+
+function readTopicEl(el) {
+  return {
+    title: el.querySelector('.ttl').value.trim(),
+    description: el.querySelector('.t-desc').value,
+    status: el.querySelector('.status-pick').value,
+    plannedStart: el.querySelector('.t-ps').value || null,
+    plannedEnd: el.querySelector('.t-pe').value || null,
+    actualStart: el.querySelector('.t-as').value || null,
+    actualEnd: el.querySelector('.t-ae').value || null,
+    log: el.querySelector('.t-log').value,
+  };
+}
+
+function queueSave(topicId, el) {
+  clearTimeout(saveTimers[topicId]);
+  saveTimers[topicId] = setTimeout(async () => {
+    const patch = readTopicEl(el);
+    try {
+      const { topic } = await api('/topics/' + topicId, 'PUT', patch);
+      const i = plan.topics.findIndex((t) => t.id === topicId);
+      if (i >= 0) plan.topics[i] = topic;
+      // refresh only the variance line + summary (don't clobber focus)
+      const v = variance(topic);
+      const vEl = el.querySelector('.variance');
+      vEl.textContent = v.label; vEl.className = 'variance tone-' + v.tone;
+      renderSummary();
+    } catch (e) { $('topicErr').textContent = e.message; }
+  }, 500);
+}
+
+async function addTopic() {
+  const title = $('newTopicTitle').value.trim();
+  if (!title) { $('topicErr').textContent = 'Give the topic a title.'; return; }
+  $('topicErr').textContent = '';
+  try {
+    const { topic } = await api('/' + plan.id + '/topics', 'POST', { title });
+    plan.topics.push(topic);
+    $('newTopicTitle').value = '';
+    renderTopics(); renderSummary();
+  } catch (e) { $('topicErr').textContent = e.message; }
+}
+
+async function delTopic(id) {
+  if (!confirm('Delete this topic?')) return;
+  try {
+    await api('/topics/' + id, 'DELETE');
+    plan.topics = plan.topics.filter((t) => t.id !== id);
+    renderTopics(); renderSummary();
+  } catch (e) { $('topicErr').textContent = e.message; }
+}
+
+async function persistOrder() {
+  const order = [...$('topics').querySelectorAll('.topic')].map((el) => el.dataset.id);
+  const changed = order.some((id, i) => plan.topics[i]?.id !== id);
+  if (!changed) return;
+  try {
+    const { plan: p } = await api('/' + plan.id + '/reorder', 'POST', { order });
+    plan.topics = p.topics;
+  } catch (e) { $('topicErr').textContent = e.message; }
+}
+
+async function savePlan() {
+  const body = {
+    sectionName: $('d-section').value.trim(), gradeLevel: $('d-grade').value.trim(),
+    subject: $('d-subject').value.trim() || null, schoolYear: $('d-year').value.trim() || null,
+    notes: $('d-notes').value.trim() || null,
+  };
+  try { await api('/' + plan.id, 'PUT', body); flash('planMsg', 'Saved', 'ok'); }
+  catch (e) { flash('planMsg', e.message, 'err'); }
+}
+
+async function duplicatePlan() {
+  const name = prompt('Name for the new section (topics copy over, actual-taught dates reset):',
+    plan.sectionName + ' — Period ');
+  if (!name) return;
+  try {
+    const { plan: p } = await api('/' + plan.id + '/duplicate', 'POST', { sectionName: name.trim() });
+    openPlan(p.id);
+  } catch (e) { flash('planMsg', e.message, 'err'); }
+}
+
+async function deletePlan() {
+  if (!confirm('Delete this whole plan and all its topics? This cannot be undone.')) return;
+  try { await api('/' + plan.id, 'DELETE'); backToList(); }
+  catch (e) { flash('planMsg', e.message, 'err'); }
+}
+
+function flash(id, text, cls) {
+  const el = $(id); el.className = 'note ' + (cls || ''); el.textContent = text;
+  if (cls === 'ok') setTimeout(() => { el.textContent = ''; }, 1500);
+}
+
+// ---------- wire up ----------
+$('createBtn').onclick = createPlan;
+$('backLink').onclick = backToList;
+$('savePlanBtn').onclick = savePlan;
+$('dupBtn').onclick = duplicatePlan;
+$('delPlanBtn').onclick = deletePlan;
+$('addTopicBtn').onclick = addTopic;
+$('newTopicTitle').addEventListener('keydown', (e) => { if (e.key === 'Enter') addTopic(); });
+loadList();
+</script>
+</body>
+</html>
