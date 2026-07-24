@@ -1,0 +1,22 @@
+// api.js — thin fetch wrapper around the TeacherHub REST API.
+async function req(method, url, body) {
+  const opts = { method, headers: {} };
+  if (body !== undefined) {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch('/api' + url, opts);
+  if (res.status === 401) { window.location = '/login'; throw new Error('Not signed in'); }
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : null;
+  if (!res.ok) throw new Error((data && data.error) || res.statusText);
+  return data;
+}
+
+export const api = {
+  get:  (u) => req('GET', u),
+  post: (u, b) => req('POST', u, b),
+  put:  (u, b) => req('PUT', u, b),
+  del:  (u) => req('DELETE', u),
+  delete: (u) => req('DELETE', u),
+};
