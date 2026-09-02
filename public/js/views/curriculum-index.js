@@ -1,13 +1,31 @@
 // public/js/views/curriculum-index.js — List curriculums for a course
 import { api } from '../api.js';
-import { h, modal, toast } from '../util.js';
+import { h, modal, toast, mondayOf, todayISO } from '../util.js';
 
 export default async function mount(root, { setTopbar, params }) {
   const courseId = params.course_id;
-  if (!courseId) return setTopbar('Curriculum', 'No course selected', null);
-
-  setTopbar('Curriculum Manager', 'Create and manage course curriculums', null);
   root.innerHTML = '';
+
+  // No course in the URL (or a stale one): show a course picker instead of a dead end.
+  const allCourses = await api.get('/courses');
+  if (!courseId || !allCourses.find(c => c.id == courseId)) {
+    setTopbar('Curriculum', 'Pick a course to plan', null);
+    if (!allCourses.length) {
+      root.appendChild(h('div.card', {}, [h('div.empty', {}, 'No courses yet.'),
+        h('button.btn.primary', { onclick: () => location.hash = '#/courses' }, 'Add a course')]));
+      return;
+    }
+    root.appendChild(h('div', { style: 'display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(240px,1fr))' },
+      allCourses.map(c => h('div.card', { style: `cursor:pointer;border-left:4px solid ${c.color}`,
+        onclick: () => location.hash = `#/curriculum?course_id=${c.id}` }, [
+        h('h3', { style: 'margin:0 0 4px' }, c.name),
+        h('div.muted', { style: 'font-size:13px' }, `${c.units?.length || 0} unit(s) · ${c.lessonCount || 0} lesson(s)`),
+      ]))));
+    return;
+  }
+
+  setTopbar('Curriculum Manager', 'Create and manage course curriculums',
+    h('button.btn.sm', { onclick: () => location.hash = '#/curriculum' }, 'Switch course'));
 
   let course = null;
   let curriculums = [];
@@ -46,6 +64,7 @@ export default async function mount(root, { setTopbar, params }) {
               h('span', {}, `${curr.activity_count} activities`),
               h('span', {}, `${curr.progress}% complete`),
               h('span', {}, `${curr.weeks_total} weeks`),
+              curr.start_date ? h('span', {}, `starts ${curr.start_date}`) : null,
             ]),
           ]),
           h('div', { style: 'display: flex; gap: 8px;' }, [
@@ -77,10 +96,17 @@ export default async function mount(root, { setTopbar, params }) {
         h('label', { style: 'font-weight: 500;' }, 'Description (optional)'),
         h('textarea', { id: 'new-desc', placeholder: 'e.g., Complete curriculum for fall semester', style: 'min-height: 80px;' }),
       ]),
-      h('div', {}, [
-        h('label', { style: 'font-weight: 500;' }, 'Total Weeks'),
-        h('input.input', { id: 'new-weeks', type: 'number', value: '9', min: '1' }),
+      h('div', { style: 'display: grid; grid-template-columns: 1fr 1fr; gap: 12px;' }, [
+        h('div', {}, [
+          h('label', { style: 'font-weight: 500;' }, 'Total Weeks'),
+          h('input.input', { id: 'new-weeks', type: 'number', value: '9', min: '1' }),
+        ]),
+        h('div', {}, [
+          h('label', { style: 'font-weight: 500;' }, 'Week 1 starts'),
+          h('input.input', { id: 'new-start', type: 'date', value: mondayOf(todayISO()) }),
+        ]),
       ]),
+      h('p.muted', { style: 'margin:0;font-size:12.5px' }, 'Weeks count from this Monday. "This Week" and the Week Planner use it to line topics up with real dates.'),
     ]);
 
     const foot = h('div.modal-foot', {}, [
@@ -98,6 +124,7 @@ export default async function mount(root, { setTopbar, params }) {
             title,
             description: desc,
             weeks_total: weeks,
+            start_date: document.getElementById('new-start').value || null,
           });
           ov.remove();
           toast('Curriculum created!');
@@ -121,9 +148,15 @@ export default async function mount(root, { setTopbar, params }) {
         h('label', { style: 'font-weight: 500;' }, 'Description'),
         h('textarea', { id: 'edit-desc', style: 'min-height: 80px;' }, curr.description),
       ]),
-      h('div', {}, [
-        h('label', { style: 'font-weight: 500;' }, 'Total Weeks'),
-        h('input.input', { id: 'edit-weeks', type: 'number', value: curr.weeks_total, min: '1' }),
+      h('div', { style: 'display: grid; grid-template-columns: 1fr 1fr; gap: 12px;' }, [
+        h('div', {}, [
+          h('label', { style: 'font-weight: 500;' }, 'Total Weeks'),
+          h('input.input', { id: 'edit-weeks', type: 'number', value: curr.weeks_total, min: '1' }),
+        ]),
+        h('div', {}, [
+          h('label', { style: 'font-weight: 500;' }, 'Week 1 starts'),
+          h('input.input', { id: 'edit-start', type: 'date', value: curr.start_date || '' }),
+        ]),
       ]),
     ]);
 
@@ -137,7 +170,7 @@ export default async function mount(root, { setTopbar, params }) {
         if (!title) return toast('Title required', 'error');
 
         try {
-          await api.put(`/curriculum/${curr.id}`, { title, description: desc, weeks_total: weeks });
+          await api.put(`/curriculum/${curr.id}`, { title, description: desc, weeks_total: weeks, start_date: document.getElementById('edit-start').value || null });
           ov.remove();
           toast('Curriculum updated!');
           load();
@@ -194,7 +227,7 @@ export default async function mount(root, { setTopbar, params }) {
     if (!confirm(`Delete "${title}"? This cannot be undone.`)) return;
 
     try {
-      await api.delete(`/curriculum/${id}`);
+      await api.del(`/curriculum/${id}`);
       toast('Deleted!');
       load();
     } catch (err) {

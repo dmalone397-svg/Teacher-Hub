@@ -1,6 +1,6 @@
 // public/js/views/generator.js — AI Lesson Planner generator
 import { api } from '../api.js';
-import { h, modal, toast } from '../util.js';
+import { h, modal, toast, todayISO } from '../util.js';
 
 export default async function mount(root, { setTopbar }) {
   setTopbar('Lesson Generator', 'Create complete lesson plans with AI', null);
@@ -102,7 +102,7 @@ export default async function mount(root, { setTopbar }) {
 
   async function saveToPlanner() {
     if (!generatedLesson) return;
-    const today = new Date().toISOString().split('T')[0];
+    const today = todayISO();
     try {
       await api.post('/lessons', {
         title: generatedLesson.title,

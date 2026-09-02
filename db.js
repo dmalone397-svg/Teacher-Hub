@@ -219,6 +219,26 @@ CREATE TABLE IF NOT EXISTS curriculum_activities (
   updated_at    TEXT DEFAULT (datetime('now'))
 );
 
+-- Week planner topics. A topic is a free-text "what I'm teaching" note pinned
+-- to one cell (week + day + period). It can optionally link to a lesson plan
+-- and/or a curriculum activity. week = ISO date of that week's Monday.
+CREATE TABLE IF NOT EXISTS week_topics (
+  id                     INTEGER PRIMARY KEY AUTOINCREMENT,
+  week                   TEXT NOT NULL,
+  day                    TEXT NOT NULL,          -- column key: 'mon'..'fri' or custom
+  period_id              INTEGER NOT NULL REFERENCES periods(id) ON DELETE CASCADE,
+  title                  TEXT NOT NULL,
+  notes                  TEXT,
+  color                  TEXT,
+  course_id              INTEGER REFERENCES courses(id) ON DELETE SET NULL,
+  lesson_id              INTEGER REFERENCES lessons(id) ON DELETE SET NULL,
+  curriculum_activity_id INTEGER REFERENCES curriculum_activities(id) ON DELETE SET NULL,
+  status                 TEXT DEFAULT 'planned', -- planned | done
+  position               INTEGER DEFAULT 0,
+  created_at             TEXT DEFAULT (datetime('now')),
+  updated_at             TEXT DEFAULT (datetime('now'))
+);
+
 CREATE INDEX IF NOT EXISTS idx_lessons_date    ON lessons(date);
 CREATE INDEX IF NOT EXISTS idx_lessons_course  ON lessons(course_id);
 CREATE INDEX IF NOT EXISTS idx_events_date     ON events(date);
@@ -226,6 +246,7 @@ CREATE INDEX IF NOT EXISTS idx_events_google   ON events(google_id);
 CREATE INDEX IF NOT EXISTS idx_cells_period    ON cells(period_id);
 CREATE INDEX IF NOT EXISTS idx_overrides_week  ON cell_overrides(week);
 CREATE INDEX IF NOT EXISTS idx_students_course ON students(course_id);
+CREATE INDEX IF NOT EXISTS idx_week_topics_week ON week_topics(week);
 `);
 
 // ---- Lightweight migrations ------------------------------------------------
@@ -235,6 +256,9 @@ function ensureColumn(table, column, decl) {
 }
 ensureColumn('lessons', 'period_id', 'INTEGER'); // link a lesson to a schedule period
 ensureColumn('lessons', 'links', 'TEXT');        // JSON array of {label, url}
+ensureColumn('curriculums', 'start_date', 'TEXT'); // Monday of week 1 (ISO); "This Week" counts from here
+// Backfill: curriculums created before start_date existed count from their creation date.
+db.exec(`UPDATE curriculums SET start_date = date(created_at) WHERE start_date IS NULL`);
 
 // ---- Full-text search over lessons (SQLite FTS5, built into node:sqlite) ----
 export let ftsAvailable = false;

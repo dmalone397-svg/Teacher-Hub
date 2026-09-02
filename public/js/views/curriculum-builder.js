@@ -1,6 +1,6 @@
 // public/js/views/curriculum-builder.js — Build and edit curriculum
 import { api } from '../api.js';
-import { h, modal, toast } from '../util.js';
+import { h, modal, toast, todayISO } from '../util.js';
 
 export default async function mount(root, { setTopbar, params }) {
   const currId = params.curriculum_id;
@@ -283,7 +283,7 @@ export default async function mount(root, { setTopbar, params }) {
 
   async function toggleStatus(act) {
     const newStatus = act.status === 'taught' ? 'planned' : 'taught';
-    const dateStr = newStatus === 'taught' ? new Date().toISOString().split('T')[0] : null;
+    const dateStr = newStatus === 'taught' ? todayISO() : null;
 
     try {
       await api.put(`/curriculum/activity/${act.id}`, {
@@ -300,7 +300,7 @@ export default async function mount(root, { setTopbar, params }) {
   async function deleteTopic(id, title) {
     if (!confirm(`Delete "${title}"?`)) return;
     try {
-      await api.delete(`/curriculum/topic/${id}`);
+      await api.del(`/curriculum/topic/${id}`);
       load();
     } catch (err) {
       toast('Error: ' + err.message, 'error');
@@ -310,7 +310,7 @@ export default async function mount(root, { setTopbar, params }) {
   async function deleteSubtopic(id, title) {
     if (!confirm(`Delete "${title}"?`)) return;
     try {
-      await api.delete(`/curriculum/subtopic/${id}`);
+      await api.del(`/curriculum/subtopic/${id}`);
       load();
     } catch (err) {
       toast('Error: ' + err.message, 'error');
@@ -320,7 +320,7 @@ export default async function mount(root, { setTopbar, params }) {
   async function deleteActivity(id, title) {
     if (!confirm(`Delete "${title}"?`)) return;
     try {
-      await api.delete(`/curriculum/activity/${id}`);
+      await api.del(`/curriculum/activity/${id}`);
       load();
     } catch (err) {
       toast('Error: ' + err.message, 'error');

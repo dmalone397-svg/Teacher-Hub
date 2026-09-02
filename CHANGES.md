@@ -1,3 +1,68 @@
+# TeacherHub — Week Planner upgrade (September 2026)
+
+## Week Planner rebuilt (`#/week`)
+- **Schedule overlay.** Every cell shows the schedule block behind it (title,
+  note, color, merged cells), honoring that week's overrides (★ marks a
+  changed cell). Break rows (lunch) are shown instead of hidden.
+- **Topics.** Click "+ add" in any cell → *Add topic*. A topic is free text
+  with optional notes, course, and color. Check the box to mark it done.
+- **Lesson plans from topics.** On a topic: *+ lesson* → link an existing
+  lesson (same-day lessons suggested first, or search everything) or
+  *Create lesson from this topic* (pre-fills title, course, date, period,
+  and the curriculum activity's description if linked, then opens the editor).
+  Linked topics show the lesson title; click it to open the plan.
+- **Curriculum link.** A topic can be tied to a Curriculum Planner activity
+  (dropdown filtered by course). Linking a topic to an activity and then
+  creating a lesson also records that lesson on the activity.
+- **Drag and drop.** Drag a topic to another cell to move it; a linked lesson
+  moves its date/period with it.
+- **Calendar strip.** Events for the week sit above the grid, one card per
+  day, clickable to edit; "+" adds one. Days with an event titled
+  "No school", "Holiday", "In-service", etc. are hatched in the grid.
+- Also in a cell: *New lesson plan here* and *Place an existing lesson*
+  (move or duplicate) without creating a topic.
+- Week picker in the top bar; the URL remembers the week (`#/week?date=`).
+
+## Curriculum Planner fixes
+- **Render bug fixed.** The curriculum views used CSS variables that didn't
+  exist in `styles.css` (`--text-secondary`, `--fill-brand`, `--border`…), so
+  progress bars, borders and colors were invisible. They are now aliased to
+  the real palette; `.btn.xs` was added.
+- **Real dates.** Curriculums have a `start_date` (Monday of week 1) instead
+  of counting weeks from the moment you created the plan. Existing plans are
+  backfilled with their creation date — **edit each one and set the real
+  week-1 Monday**. "This Week" now has ← → week navigation, a link to the
+  Week Planner, and an honest pace message.
+- The Curriculum nav item no longer hardcodes `course_id=1`; it shows a course
+  picker. Curriculum sub-views highlight the Curriculum nav item.
+
+## Other corrections
+- Server-side `mondayOf()` used UTC (`toISOString`) while the client used
+  local dates — an off-by-one-day risk in the evening. Now local-safe.
+  Client-side `toISOString()` date stamps replaced with `todayISO()`.
+- AI lesson generator now uses tool-use structured output, so the response is
+  guaranteed JSON (no more `JSON.parse` 500s on a stray sentence). Model can
+  be overridden with `ANTHROPIC_MODEL`; a missing key returns a clear error.
+- Deleting a lesson now restores its links to week topics / curriculum
+  activities on Undo. Deleting a course restores week-topic course links.
+- `/api/export.json` includes the curriculum and week-topic tables.
+- `h()` helper flattens nested child arrays (`items.map(...)` inline is safe).
+- Removed leftovers: `packageold.json`, `public/curriculum-module/`,
+  `public/curriculum.html`, and the committed `data/` folder.
+
+## New API
+- `GET  /api/week?week=YYYY-MM-DD` — everything the planner needs in one call
+- `POST /api/week-topics`, `PUT /api/week-topics/:id`, `DELETE /api/week-topics/:id`
+- `POST /api/week-topics/:id/move`, `POST /api/week-topics/:id/create-lesson`
+- `GET  /api/curriculum-activities?course_id=`
+- `GET  /api/curriculum/:id/this-week?date=` (date optional)
+
+## Database
+- New table `week_topics`; new column `curriculums.start_date`. Both are
+  created/backfilled automatically on first start. No manual migration.
+
+---
+
 # TeacherHub — audit fixes & improvements
 
 This release fixes seven confirmed bugs, hardens security, and adds several

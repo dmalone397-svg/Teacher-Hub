@@ -24,13 +24,23 @@ function buildUpdate(table, id, body, columns) {
 }
 
 // Normalize any ISO date to the Monday of its week (used by weekly overrides).
+// Uses local date parts (not toISOString, which is UTC and can slip a day).
+function localISO(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 function mondayOf(iso) {
-  const d = new Date(iso + 'T00:00:00');
+  const d = new Date(String(iso).slice(0, 10) + 'T00:00:00');
   if (isNaN(d)) return null;
   const day = d.getDay();
   d.setDate(d.getDate() + (day === 0 ? -6 : 1 - day));
-  return d.toISOString().slice(0, 10);
+  return localISO(d);
 }
+function addDaysISO(iso, n) {
+  const d = new Date(iso + 'T00:00:00');
+  d.setDate(d.getDate() + n);
+  return localISO(d);
+}
+const DAY_KEYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 
 // ---- Undo -------------------------------------------------------------------
 // Deletes stash the removed rows; POSTing the undo id puts everything back,
@@ -76,8 +86,9 @@ r.get('/backup', (req, res) => {
 // Everything as one JSON file — handy for eyeballing or migrating.
 r.get('/export.json', (req, res) => {
   const tables = ['settings', 'courses', 'units', 'classes', 'periods', 'cells',
-    'cell_overrides', 'lessons', 'events', 'tasks', 'students'];
-  const out = { exported_at: new Date().toISOString(), version: 2 };
+    'cell_overrides', 'lessons', 'events', 'tasks', 'students',
+    'curriculums', 'curriculum_topics', 'curriculum_subtopics', 'curriculum_activities', 'week_topics'];
+  const out = { exported_at: new Date().toISOString(), version: 3 };
   for (const t of tables) out[t] = all(`SELECT * FROM ${t}`);
   const stamp = new Date().toISOString().slice(0, 10);
   res.setHeader('Content-Disposition', `attachment; filename="teacherhub-export-${stamp}.json"`);
@@ -125,6 +136,8 @@ r.delete('/courses/:id', (req, res) => {
     relinks.push({ table: 'cell_overrides', id: c.id, cols: { course_id: c.course_id } });
   for (const c of all('SELECT id, course_id FROM classes WHERE course_id = ?', [id]))
     relinks.push({ table: 'classes', id: c.id, cols: { course_id: c.course_id } });
+  for (const t of all('SELECT id, course_id FROM week_topics WHERE course_id = ?', [id]))
+    relinks.push({ table: 'week_topics', id: t.id, cols: { course_id: t.course_id } });
   const undo_id = stashUndo(`course "${course.name}"`, {
     label: `course "${course.name}"`,
     rows: [
@@ -318,6 +331,124 @@ r.delete('/cells/:id', (req, res) => {
   res.json({ ok: true });
 });
 
+// ---- Week planner --------------------------------------------------------
+// One call returns everything the Week Planner needs for a week: the schedule
+// grid (with that week's overrides applied), lessons, events, topics, courses.
+function topicRows(week) {
+  return all(
+    `SELECT t.*, l.title AS lesson_title, l.status AS lesson_status,
+            a.title AS activity_title, a.status AS activity_status,
+            ct.title AS activity_topic_title
+       FROM week_topics t
+       LEFT JOIN lessons l ON l.id = t.lesson_id
+       LEFT JOIN curriculum_activities a ON a.id = t.curriculum_activity_id
+       LEFT JOIN curriculum_topics ct ON ct.id = a.topic_id
+      WHERE t.week = ?
+      ORDER BY t.position, t.id`, [week]);
+}
+
+r.get('/week', (req, res) => {
+  const week = mondayOf(req.query.week || localISO(new Date()));
+  if (!week) return res.status(400).json({ error: 'Bad week date' });
+  const from = week, to = addDaysISO(week, 6);
+  const courses = all('SELECT * FROM courses ORDER BY position, id');
+  res.json({
+    week, from, to,
+    columns: getColumns(),
+    periods: all('SELECT * FROM periods ORDER BY position, id'),
+    cells: cellsForWeek(week),
+    lessons: all('SELECT * FROM lessons WHERE date >= ? AND date <= ? ORDER BY date, position, id', [from, to]),
+    events: all(`SELECT e.*, co.name AS course_name FROM events e LEFT JOIN courses co ON co.id = e.course_id
+                 WHERE e.date >= ? AND e.date <= ? ORDER BY e.date, e.start_time, e.id`, [from, to]),
+    topics: topicRows(week),
+    courses,
+  });
+});
+
+const TOPIC_COLS = ['day', 'period_id', 'title', 'notes', 'color', 'course_id', 'lesson_id',
+  'curriculum_activity_id', 'status', 'position'];
+
+r.post('/week-topics', (req, res) => {
+  const b = req.body;
+  const week = mondayOf(b.week || '');
+  if (!week || !b.day || !b.period_id || !(b.title || '').trim())
+    return res.status(400).json({ error: 'week, day, period_id and title are required' });
+  const pos = (get('SELECT MAX(position) m FROM week_topics WHERE week = ? AND day = ? AND period_id = ?',
+    [week, b.day, b.period_id]).m ?? -1) + 1;
+  const id = run(`INSERT INTO week_topics (week, day, period_id, title, notes, color, course_id, lesson_id, curriculum_activity_id, status, position)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [week, b.day, b.period_id, b.title.trim(), b.notes || null, b.color || null, b.course_id || null,
+     b.lesson_id || null, b.curriculum_activity_id || null, b.status || 'planned', pos]).lastInsertRowid;
+  res.json(topicRows(week).find(t => t.id === id));
+});
+r.put('/week-topics/:id', (req, res) => {
+  const cur = get('SELECT * FROM week_topics WHERE id = ?', [req.params.id]);
+  if (!cur) return res.status(404).json({ error: 'Topic not found' });
+  const body = { ...req.body };
+  if (body.week) body.week = mondayOf(body.week);
+  run(`UPDATE week_topics SET updated_at = datetime('now') WHERE id = ?`, [cur.id]);
+  const row = buildUpdate('week_topics', cur.id, body, [...TOPIC_COLS, 'week']);
+  res.json(topicRows(row.week).find(t => t.id === row.id));
+});
+// Move a topic to another cell (drag & drop). body: { week?, day, period_id }
+r.post('/week-topics/:id/move', (req, res) => {
+  const cur = get('SELECT * FROM week_topics WHERE id = ?', [req.params.id]);
+  if (!cur) return res.status(404).json({ error: 'Topic not found' });
+  const b = req.body;
+  const week = b.week ? mondayOf(b.week) : cur.week;
+  if (!b.day || !b.period_id) return res.status(400).json({ error: 'day and period_id are required' });
+  const pos = (get('SELECT MAX(position) m FROM week_topics WHERE week = ? AND day = ? AND period_id = ?',
+    [week, b.day, b.period_id]).m ?? -1) + 1;
+  run(`UPDATE week_topics SET week = ?, day = ?, period_id = ?, position = ?, updated_at = datetime('now') WHERE id = ?`,
+    [week, b.day, b.period_id, pos, cur.id]);
+  // If a lesson is attached, keep its date/period in step with the topic.
+  if (cur.lesson_id && b.lesson_date) {
+    run('UPDATE lessons SET date = ?, period_id = ?, updated_at = datetime(\'now\') WHERE id = ?', [b.lesson_date, b.period_id, cur.lesson_id]);
+  }
+  res.json(topicRows(week).find(t => t.id === cur.id));
+});
+r.delete('/week-topics/:id', (req, res) => {
+  const t = get('SELECT * FROM week_topics WHERE id = ?', [req.params.id]);
+  if (!t) return res.status(404).json({ error: 'Topic not found' });
+  const undo_id = stashUndo(`topic "${t.title}"`, { label: `topic "${t.title}"`, rows: [{ table: 'week_topics', rows: [t] }] });
+  run('DELETE FROM week_topics WHERE id = ?', [t.id]);
+  res.json({ ok: true, undo_id });
+});
+
+// Create a lesson from a topic in one step and link it back. body: { date }
+r.post('/week-topics/:id/create-lesson', (req, res) => {
+  const t = get('SELECT * FROM week_topics WHERE id = ?', [req.params.id]);
+  if (!t) return res.status(404).json({ error: 'Topic not found' });
+  if (t.lesson_id && get('SELECT id FROM lessons WHERE id = ?', [t.lesson_id]))
+    return res.status(400).json({ error: 'This topic already has a lesson linked' });
+  const act = t.curriculum_activity_id ? get('SELECT * FROM curriculum_activities WHERE id = ?', [t.curriculum_activity_id]) : null;
+  const id = run(`INSERT INTO lessons (course_id, period_id, date, title, objectives, instruction)
+                  VALUES (?, ?, ?, ?, ?, ?)`,
+    [t.course_id || null, t.period_id, req.body.date || null, t.title,
+     act?.description || null, t.notes || null]).lastInsertRowid;
+  run('UPDATE week_topics SET lesson_id = ?, updated_at = datetime(\'now\') WHERE id = ?', [id, t.id]);
+  if (act && !act.lesson_id) run('UPDATE curriculum_activities SET lesson_id = ? WHERE id = ?', [id, act.id]);
+  res.json({ lesson: get('SELECT * FROM lessons WHERE id = ?', [id]), topic: topicRows(t.week).find(x => x.id === t.id) });
+});
+
+// Flat list of curriculum activities for the "link to curriculum" picker.
+// GET /curriculum-activities?course_id=  (omit course_id for all courses)
+r.get('/curriculum-activities', (req, res) => {
+  const p = [];
+  let where = '';
+  if (req.query.course_id) { where = 'WHERE c.course_id = ?'; p.push(req.query.course_id); }
+  res.json(all(
+    `SELECT a.id, a.title, a.description, a.status, a.due_week, a.lesson_id,
+            c.id AS curriculum_id, c.title AS curriculum_title, c.course_id,
+            t.title AS topic_title, s.title AS subtopic_title
+       FROM curriculum_activities a
+       JOIN curriculums c ON c.id = a.curriculum_id
+       LEFT JOIN curriculum_topics t ON t.id = a.topic_id
+       LEFT JOIN curriculum_subtopics s ON s.id = a.subtopic_id
+       ${where}
+      ORDER BY c.course_id, c.id, t.position, s.position, a.position, a.id`, p));
+});
+
 // ---- Lessons ---------------------------------------------------------------
 const LESSON_COLS = ['course_id', 'unit_id', 'class_id', 'period_id', 'date', 'title', 'objectives',
   'essential_question', 'standards', 'materials', 'bell_ringer', 'instruction',
@@ -396,9 +527,14 @@ r.post('/lessons/:id/make-substitute', (req, res) => {
 r.delete('/lessons/:id', (req, res) => {
   const l = get('SELECT * FROM lessons WHERE id = ?', [req.params.id]);
   if (!l) return res.status(404).json({ error: 'Lesson not found' });
+  const relinks = [
+    ...all('SELECT id FROM week_topics WHERE lesson_id = ?', [l.id]).map(t => ({ table: 'week_topics', id: t.id, cols: { lesson_id: l.id } })),
+    ...all('SELECT id FROM curriculum_activities WHERE lesson_id = ?', [l.id]).map(a => ({ table: 'curriculum_activities', id: a.id, cols: { lesson_id: l.id } })),
+  ];
   const undo_id = stashUndo(`lesson "${l.title}"`, {
     label: `lesson "${l.title}"`,
     rows: [{ table: 'lessons', rows: [l] }],
+    relinks,
   });
   run('DELETE FROM lessons WHERE id = ?', [req.params.id]);
   res.json({ ok: true, undo_id });
@@ -552,57 +688,71 @@ r.post('/generate-lesson', async (req, res) => {
   if (!topic || !grade || !course || !time) {
     return res.status(400).json({ error: 'Missing required fields: topic, grade, course, time' });
   }
+  if (!process.env.ANTHROPIC_API_KEY) {
+    return res.status(500).json({ error: 'ANTHROPIC_API_KEY is not set (add it to .env locally or the Render dashboard)' });
+  }
+
+  // Structured output via tool-use: the model must fill this schema, so the
+  // response is always valid JSON (no prose, no code fences to strip).
+  const str = (description) => ({ type: 'string', description });
+  const lessonTool = {
+    name: 'save_lesson_plan',
+    description: 'Save the generated lesson plan.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        title: str('Short lesson title'),
+        objectives: str('What students will know or be able to do'),
+        essential_question: str('One driving question'),
+        standards: str('Standards addressed (PA / ISTE / NGSS as appropriate)'),
+        materials: str('Materials list'),
+        bell_ringer: str('Opening 3-5 minute warm-up'),
+        instruction: str('Direct instruction / mini-lesson'),
+        guided_practice: str('Teacher-supported practice'),
+        independent_work: str('Independent or group work'),
+        assessment: str('How learning is checked'),
+        homework: str('Homework, or "None"'),
+        reflection: str('Prompts for the teacher to reflect afterwards'),
+        differentiation: {
+          type: 'object',
+          properties: {
+            below_grade_level: str('Supports for students below grade level'),
+            on_grade_level: str('Core expectations'),
+            above_grade_level: str('Extensions for advanced students'),
+          },
+          required: ['below_grade_level', 'on_grade_level', 'above_grade_level'],
+        },
+      },
+      required: ['title', 'objectives', 'essential_question', 'standards', 'materials', 'bell_ringer',
+        'instruction', 'guided_practice', 'independent_work', 'assessment', 'homework', 'reflection', 'differentiation'],
+    },
+  };
 
   try {
     const Anthropic = (await import('@anthropic-ai/sdk')).default;
-    const client = new Anthropic({
-      apiKey: process.env.ANTHROPIC_API_KEY,
-    });
+    const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
-    const prompt = `Generate a complete differentiated lesson plan.
+    const prompt = `Generate a complete, differentiated lesson plan for a K-12 classroom.
 
 Topic: ${topic}
 Grade: ${grade}
 Course: ${course}
-Time: ${time}
-${objectives ? `Objectives: ${objectives}` : ''}
+Class length: ${time}
+${objectives ? `Teacher's objectives: ${objectives}` : ''}
 
-Return ONLY valid JSON (no markdown, no code blocks) with this exact structure, and NOTHING else:
-{
-  "title": "...",
-  "objectives": "...",
-  "essential_question": "...",
-  "standards": "...",
-  "materials": "...",
-  "bell_ringer": "...",
-  "instruction": "...",
-  "guided_practice": "...",
-  "independent_work": "...",
-  "assessment": "...",
-  "homework": "...",
-  "reflection": "...",
-  "differentiation": {
-    "below_grade_level": "...",
-    "on_grade_level": "...",
-    "above_grade_level": "..."
-  }
-}`;
+Write in a practical, teacher-facing voice. Fit the activities to the class length.`;
 
     const response = await client.messages.create({
-      model: 'claude-opus-4-1',
-      max_tokens: 2000,
-      messages: [
-        {
-          role: 'user',
-          content: prompt,
-        },
-      ],
+      model: process.env.ANTHROPIC_MODEL || 'claude-opus-4-1',
+      max_tokens: 3000,
+      tools: [lessonTool],
+      tool_choice: { type: 'tool', name: 'save_lesson_plan' },
+      messages: [{ role: 'user', content: prompt }],
     });
 
-    const text = response.content[0].type === 'text' ? response.content[0].text : '';
-    const lesson = JSON.parse(text);
-
-    res.json(lesson);
+    const toolUse = response.content.find(b => b.type === 'tool_use');
+    if (!toolUse) throw new Error('Model did not return a lesson plan');
+    res.json(toolUse.input);
   } catch (error) {
     console.error('Lesson generation error:', error);
     res.status(500).json({ error: 'Failed to generate lesson: ' + error.message });
@@ -635,12 +785,13 @@ r.get('/curriculum/course/:course_id', (req, res) => {
 // Create a curriculum.  POST /curriculum
 r.post('/curriculum', (req, res) => {
   try {
-    const { course_id, title, description, weeks_total } = req.body;
+    const { course_id, title, description, weeks_total, start_date } = req.body;
     if (!course_id || !title) return res.status(400).json({ error: 'Missing course_id or title' });
+    const start = mondayOf(start_date || localISO(new Date()));
     const info = run(
-      `INSERT INTO curriculums (course_id, title, description, weeks_total)
-       VALUES (?, ?, ?, ?)`,
-      [course_id, title, description || '', weeks_total || 9]
+      `INSERT INTO curriculums (course_id, title, description, weeks_total, start_date)
+       VALUES (?, ?, ?, ?, ?)`,
+      [course_id, title, description || '', weeks_total || 9, start]
     );
     res.json(get('SELECT * FROM curriculums WHERE id = ?', [info.lastInsertRowid]));
   } catch (e) { res.status(500).json({ error: e.message }); }
@@ -684,12 +835,15 @@ r.get('/curriculum/:id', (req, res) => {
 // Update a curriculum.  PUT /curriculum/:id
 r.put('/curriculum/:id', (req, res) => {
   try {
-    const { title, description, weeks_total } = req.body;
+    const cur = get('SELECT * FROM curriculums WHERE id = ?', [req.params.id]);
+    if (!cur) return res.status(404).json({ error: 'Curriculum not found' });
+    const { title, description, weeks_total, start_date } = req.body;
     run(
       `UPDATE curriculums
-          SET title = ?, description = ?, weeks_total = ?, updated_at = datetime('now')
+          SET title = ?, description = ?, weeks_total = ?, start_date = ?, updated_at = datetime('now')
         WHERE id = ?`,
-      [title, description, weeks_total, req.params.id]
+      [title ?? cur.title, description ?? cur.description, weeks_total ?? cur.weeks_total,
+       start_date ? mondayOf(start_date) : cur.start_date, req.params.id]
     );
     res.json(get('SELECT * FROM curriculums WHERE id = ?', [req.params.id]));
   } catch (e) { res.status(500).json({ error: e.message }); }
@@ -716,9 +870,9 @@ r.post('/curriculum/:id/duplicate', (req, res) => {
     if (!src) return res.status(404).json({ error: 'Curriculum not found' });
 
     const newCurrId = run(
-      `INSERT INTO curriculums (course_id, title, description, weeks_total)
-       VALUES (?, ?, ?, ?)`,
-      [course_id, src.title, src.description, src.weeks_total]
+      `INSERT INTO curriculums (course_id, title, description, weeks_total, start_date)
+       VALUES (?, ?, ?, ?, ?)`,
+      [course_id, src.title, src.description, src.weeks_total, src.start_date]
     ).lastInsertRowid;
 
     const topics = all('SELECT * FROM curriculum_topics WHERE curriculum_id = ? ORDER BY position, id', [srcId]);
@@ -925,9 +1079,12 @@ r.get('/curriculum/:id/this-week', (req, res) => {
     const curriculum = get('SELECT * FROM curriculums WHERE id = ?', [id]);
     if (!curriculum) return res.status(404).json({ error: 'Curriculum not found' });
 
-    const created = new Date((curriculum.created_at || '').replace(' ', 'T') + 'Z');
-    const now = new Date();
-    let weekNum = Math.floor((now - created) / (7 * 24 * 60 * 60 * 1000)) + 1;
+    // Week 1 starts on curriculum.start_date (a Monday). The client may pass
+    // ?date=YYYY-MM-DD to look at another week; defaults to today.
+    const start = mondayOf(curriculum.start_date || curriculum.created_at || localISO(new Date()));
+    const target = mondayOf(req.query.date || localISO(new Date()));
+    const diffDays = Math.round((new Date(target + 'T00:00:00') - new Date(start + 'T00:00:00')) / 864e5);
+    let weekNum = Math.floor(diffDays / 7) + 1;
     if (!isFinite(weekNum) || weekNum < 1) weekNum = 1;
 
     const thisWeek = all(
@@ -948,7 +1105,8 @@ r.get('/curriculum/:id/this-week', (req, res) => {
     res.json({
       curriculum,
       week_number: weekNum,
-      week_start_date: new Date(created.getTime() + (weekNum - 1) * 7 * 864e5).toISOString().slice(0, 10),
+      week_start_date: addDaysISO(start, (weekNum - 1) * 7),
+      start_date: start,
       this_week_activities: thisWeek,
       progress: total ? Math.round((taught / total) * 100) : 0,
       total_activities: total,

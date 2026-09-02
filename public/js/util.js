@@ -14,7 +14,8 @@ export function h(spec, attrs = {}, children = []) {
     else if (k in eln && k !== 'list') { try { eln[k] = v; } catch { eln.setAttribute(k, v); } }
     else eln.setAttribute(k, v);
   }
-  for (const c of [].concat(children)) {
+  // Nested arrays are flattened so callers can pass `items.map(...)` inline.
+  for (const c of [].concat(children).flat(Infinity)) {
     if (c == null || c === false) continue;
     eln.appendChild(typeof c === 'string' || typeof c === 'number' ? document.createTextNode(String(c)) : c);
   }

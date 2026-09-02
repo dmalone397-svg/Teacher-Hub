@@ -4,8 +4,11 @@ A personal lesson-planning and teaching-management app. Run it on your own compu
 host it so you can reach it from home and at school. Your data lives in a SQLite file —
 no third-party accounts required.
 
-Screens: Dashboard, Lesson Planner, Courses, Calendar, **Schedule** (an editable weekly
-grid), and Settings, plus optional **Google Classroom sync**.
+Screens: Dashboard, Lesson Planner, Curriculum Planner, AI Generator, **Week Planner**
+(topics and lesson plans laid over your schedule, with the week's calendar events on
+top), Courses, Calendar, **Schedule** (an editable weekly grid), and Settings, plus
+optional **Google Classroom sync**. See `CHANGES.md` for what's new and `UPGRADE.md`
+for how to move an existing install to this build.
 
 ---
 

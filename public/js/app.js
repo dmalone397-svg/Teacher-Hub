@@ -46,8 +46,10 @@ async function router() {
   const loader = routes[path] || routes[''];
 
   // active nav state
+  // Sub-views (curriculum-builder, curriculum-weekly…) highlight their parent nav item.
+  const navKey = routes[path] ? path.split('-')[0] : '';
   navEl.querySelectorAll('a').forEach(a =>
-    a.classList.toggle('active', (a.dataset.route || '') === (routes[path] ? path : '')));
+    a.classList.toggle('active', (a.dataset.route || '') === navKey));
 
   viewEl.innerHTML = '';
   try {
